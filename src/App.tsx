@@ -36,13 +36,16 @@ import { audioEngine, INITIAL_MIXER_CHANNELS } from './audio/engine';
 import { downloadAudioBufferAsWav, downloadBlob } from './audio/wavExport';
 import {
   analyzeSampleDNA,
+  blendSonicAlchemyBuffers,
   buildEqualSlices,
   cropAudioBuffer,
   destroyAndRebuildBuffer,
   detectTransientSlices,
   normalizeAudioBuffer,
   reverseAudioBuffer,
+  type AlchemyBlendMode,
 } from './audio/dsp';
+import { interpretCreativePrompt, type IntelligencePlan } from './audio/intelligence';
 import { RealMidiController } from './audio/midi';
 import type { ScratchGesture } from './audio/scratchEngine';
 import {
@@ -63,6 +66,7 @@ import {
   IconSampler,
   IconScratch,
   IconSettings,
+  IconSpark,
   IconStop,
   IconStudio,
   IconSynth,
@@ -73,6 +77,7 @@ import { StereoVUMeter } from './components/StereoVUMeter';
 import { KEYBOARD_MAP, VirtualKeyboard, type ChordMode } from './components/VirtualKeyboard';
 import { ContextualInspector } from './components/ContextualInspector';
 import { PreferencesModal } from './components/PreferencesModal';
+import { SonicIntelligenceDrawer } from './components/SonicIntelligenceDrawer';
 import { HomeScreen } from './screens/HomeScreen';
 import { SamplerScreen } from './screens/SamplerScreen';
 import { ScratchScreen } from './screens/ScratchScreen';
@@ -318,6 +323,11 @@ export function App() {
 
   const [reducedMotion, setReducedMotion] = useState(false);
   const [modalMode, setModalMode] = useState<null | 'preferences' | 'onboarding'>(null);
+
+  // ── VERSION 5 STATE: SONIC INTELLIGENCE & PROJECT IMPORT ───────────────
+  const [intelOpen, setIntelOpen] = useState(false);
+  const [intelPlans, setIntelPlans] = useState<IntelligencePlan[]>([]);
+  const projectImportRef = useRef<HTMLInputElement>(null);
 
   const [audioTelemetry, setAudioTelemetry] = useState<AudioTelemetry>({
     sampleRate: 48000,
@@ -832,6 +842,12 @@ export function App() {
         }
       }
 
+      if ((e.ctrlKey || e.metaKey) && lower === 'i') {
+        e.preventDefault();
+        setIntelOpen((v) => !v);
+        return;
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         void initAudio().then(() => setIsPlaying((p) => !p));
@@ -1098,6 +1114,86 @@ export function App() {
     [activeBankId]
   );
 
+  // V5: Apply an executable SONIC INTELLIGENCE plan directly to real DSP state
+  const applyIntelligencePlan = useCallback(
+    async (plan: IntelligencePlan) => {
+      await initAudio();
+      const a = plan.actions;
+      if (a.bpm !== undefined) setBpm(a.bpm);
+      if (a.swing !== undefined) setSwing(a.swing);
+      if (a.bankId !== undefined) setActiveBankId(a.bankId);
+      if (a.mutatedTracks) {
+        updateActiveBank((b) => ({ ...b, tracks: a.mutatedTracks! }));
+      }
+      if (a.pianoNotes) {
+        updateActiveBank((b) => ({ ...b, notes: a.pianoNotes! }));
+      }
+      if (a.synthPresetId) setSynthPresetId(a.synthPresetId);
+      if (a.synthPatch) setSynthParams((prev) => ({ ...prev, ...a.synthPatch }));
+      if (a.fxModules) setFxModules(a.fxModules);
+      if (a.granularPatch) setGranularParams((prev) => ({ ...prev, ...a.granularPatch }));
+      if (a.navigateTo) setActiveModule(a.navigateTo);
+      if (a.startPlayback) setIsPlaying(true);
+      showToast(`SONIC INTELLIGENCE : ${a.summary.join(' · ')}`, 'uv');
+    },
+    [initAudio, updateActiveBank, showToast]
+  );
+
+  // V5: Run real offline SONIC ALCHEMY two-source hybrid buffer blending
+  const handleRunAlchemy = useCallback(
+    async (idA: string, idB: string, morph: number, mode: AlchemyBlendMode) => {
+      const built = await initAudio();
+      const pool = built.length > 0 ? built : samples;
+      const sA = pool.find((x) => x.id === idA) ?? pool[0];
+      const sB = pool.find((x) => x.id === idB) ?? pool[1] ?? pool[0];
+      if (!sA || !sB || !audioEngine.ctx) return;
+      const hybridBuf = blendSonicAlchemyBuffers(audioEngine.ctx, sA.buffer, sB.buffer, morph, mode);
+      const dna = analyzeSampleDNA(hybridBuf, sA.bpm);
+      const hybrid: SampleItem = {
+        id: `alchemy-${Date.now()}`,
+        name: `Alchemy ${mode.toUpperCase()} (${sA.name.split(' ')[0]}×${sB.name.split(' ')[0]})`,
+        category: 'resampled',
+        key: dna.estimatedKey,
+        bpm: sA.bpm,
+        durationSec: dna.durationSec,
+        color: '#8C6BFF',
+        source: 'transformed',
+        buffer: hybridBuf,
+        dna,
+      };
+      setSamples((prev) => [hybrid, ...prev]);
+      setActiveSampleId(hybrid.id);
+      applySlicesForSample(hybrid);
+      setActiveModule('sampler');
+      showToast(`Hybride créé : ${hybrid.name}`, 'uv');
+    },
+    [initAudio, samples, applySlicesForSample, showToast]
+  );
+
+  // V5: Reload exported .slp.json project file
+  const handleImportProjectJsonFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const data = JSON.parse(text);
+        if (data.name) setProjectName(data.name);
+        if (typeof data.bpm === 'number') setBpm(data.bpm);
+        if (data.musicalKey) setMusicalKey(data.musicalKey);
+        if (Array.isArray(data.beatBanks)) setBeatBanks(data.beatBanks);
+        if (Array.isArray(data.studioRows)) setStudioRows(data.studioRows);
+        if (data.synthPresetId) setSynthPresetId(data.synthPresetId);
+        if (data.synthParams) setSynthParams(data.synthParams);
+        if (Array.isArray(data.fxModules)) setFxModules(data.fxModules);
+        if (Array.isArray(data.mixerChannels)) setMixerChannels(data.mixerChannels);
+        if (data.granularParams) setGranularParams(data.granularParams);
+        showToast(`Projet importé : ${data.name || file.name}`, 'cyan');
+      } catch {
+        showToast('Fichier .slp.json invalide.', 'alert');
+      }
+    },
+    [showToast]
+  );
+
   // Trigger real AudioWorklet scratch gesture
   const handleTriggerGesture = useCallback(
     async (id: 'A' | 'B', gesture: ScratchGesture) => {
@@ -1153,6 +1249,17 @@ export function App() {
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) void handleImportAudioFile(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={projectImportRef}
+        type="file"
+        accept=".json,.slp.json,application/json"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleImportProjectJsonFile(f);
           e.target.value = '';
         }}
       />
@@ -1315,6 +1422,17 @@ export function App() {
             />
           </div>
 
+          <button
+            className={`hw-btn icon-only ${intelOpen ? 'active-uv' : ''}`}
+            onClick={() => {
+              void initAudio();
+              setIntelOpen((v) => !v);
+            }}
+            title="SONIC INTELLIGENCE & Sonic Alchemy (Ctrl+I)"
+            style={{ color: intelOpen ? '#C2B2FF' : 'var(--accent-uv)' }}
+          >
+            <IconSpark size={14} />
+          </button>
           <button
             className={`hw-btn icon-only ${keyboardVisible ? 'active-cyan' : ''}`}
             onClick={() => setKeyboardVisible((v) => !v)}
@@ -2031,6 +2149,7 @@ export function App() {
               downloadBlob(blob, `${projectName.replace(/[^a-zA-Z0-9-_]+/g, '_')}.slp.json`);
               showToast('Projet exporté en .slp.json.', 'cyan');
             }}
+            onImportProjectJson={() => projectImportRef.current?.click()}
             onExportWav={() => {
               const targetBuf = loopSlots.find((sl) => sl.buffer)?.buffer ?? activeSample?.buffer;
               if (!targetBuf) {
@@ -2157,6 +2276,27 @@ export function App() {
           </span>
         </div>
       </footer>
+
+      {/* ── V5 SONIC INTELLIGENCE & SONIC ALCHEMY DRAWER ───────────────── */}
+      <SonicIntelligenceDrawer
+        open={intelOpen}
+        samples={samples}
+        plans={intelPlans}
+        onClose={() => setIntelOpen(false)}
+        onSubmitPrompt={(prompt) => {
+          const plan = interpretCreativePrompt(prompt, {
+            bpm,
+            activeBank,
+            synthParams,
+            fxModules,
+            granularParams,
+          });
+          setIntelPlans((prev) => [plan, ...prev].slice(0, 12));
+          void applyIntelligencePlan(plan);
+        }}
+        onApplyPlan={(plan) => void applyIntelligencePlan(plan)}
+        onRunAlchemy={(a, b, morph, mode) => void handleRunAlchemy(a, b, morph, mode)}
+      />
 
       {/* ── MODALS ─────────────────────────────────────────────────────── */}
       <PreferencesModal

@@ -12,6 +12,7 @@ interface StudioScreenProps {
   onTogglePlay: () => void;
   onToggleBar: (trackId: StudioTrackId, barIndex: number) => void;
   onExportProjectJson: () => void;
+  onImportProjectJson: () => void;
   onExportWav: () => void;
 }
 
@@ -25,6 +26,7 @@ export const StudioScreen: React.FC<StudioScreenProps> = ({
   onTogglePlay,
   onToggleBar,
   onExportProjectJson,
+  onImportProjectJson,
   onExportWav,
 }) => {
   return (
@@ -51,6 +53,9 @@ export const StudioScreen: React.FC<StudioScreenProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: 6 }}>
+          <button className="hw-btn" onClick={onImportProjectJson}>
+            Import .slp.json
+          </button>
           <button className="hw-btn" onClick={onExportProjectJson}>
             Export .slp.json
           </button>

@@ -536,3 +536,69 @@ export function midiNoteToName(midi: number): string {
   const n = NOTE_NAMES[((midi % 12) + 12) % 12];
   return `${n}${Math.floor(midi / 12) - 1}`;
 }
+
+export type AlchemyBlendMode = 'layer' | 'envelope' | 'ring';
+
+/**
+ * V5 SONIC ALCHEMY — real offline DSP blending of two audio sources
+ * into a genuinely new playable hybrid stereo AudioBuffer.
+ */
+export function blendSonicAlchemyBuffers(
+  ctx: AudioContext,
+  bufA: AudioBuffer,
+  bufB: AudioBuffer,
+  morph = 0.5, // 0 = pure A, 1 = pure B
+  mode: AlchemyBlendMode = 'envelope'
+): AudioBuffer {
+  const len = Math.max(bufA.length, Math.min(bufB.length, bufA.sampleRate * 4));
+  const sr = bufA.sampleRate;
+  const out = ctx.createBuffer(2, len, sr);
+  const aL = bufA.getChannelData(0);
+  const aR = bufA.numberOfChannels > 1 ? bufA.getChannelData(1) : aL;
+  const bL = bufB.getChannelData(0);
+  const bR = bufB.numberOfChannels > 1 ? bufB.getChannelData(1) : bL;
+  const oL = out.getChannelData(0);
+  const oR = out.getChannelData(1);
+
+  let envB = 0;
+  let maxPeak = 1e-6;
+
+  for (let i = 0; i < len; i++) {
+    const sAL = aL[i % aL.length];
+    const sAR = aR[i % aR.length];
+    const sBL = bL[i % bL.length];
+    const sBR = bR[i % bR.length];
+
+    let l = 0;
+    let r = 0;
+
+    if (mode === 'layer') {
+      l = sAL * (1 - morph * 0.65) + sBL * (0.35 + morph * 0.65);
+      r = sAR * (1 - morph * 0.65) + sBR * (0.35 + morph * 0.65);
+    } else if (mode === 'ring') {
+      const ringL = sAL * sBL * 2.1;
+      const ringR = sAR * sBR * 2.1;
+      l = Math.tanh((sAL * (1 - morph) + ringL * morph) * 1.35);
+      r = Math.tanh((sAR * (1 - morph) + ringR * morph) * 1.35);
+    } else {
+      // Envelope cross-modulation: B's dynamic contour sculpts A's timbre
+      const rect = Math.max(Math.abs(sBL), Math.abs(sBR));
+      envB = rect > envB ? envB + (rect - envB) * 0.08 : envB * 0.996;
+      const gainMod = 0.2 + Math.min(1.4, envB * 3.2);
+      l = sAL * (1 - morph + morph * gainMod) + sBL * (morph * 0.4);
+      r = sAR * (1 - morph + morph * gainMod) + sBR * (morph * 0.4);
+    }
+
+    oL[i] = l;
+    oR[i] = r;
+    const pk = Math.max(Math.abs(l), Math.abs(r));
+    if (pk > maxPeak) maxPeak = pk;
+  }
+
+  const norm = 0.88 / maxPeak;
+  for (let i = 0; i < len; i++) {
+    oL[i] *= norm;
+    oR[i] *= norm;
+  }
+  return out;
+}
