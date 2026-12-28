@@ -13,7 +13,7 @@ function makeSoftClipCurve(amount: number): Float32Array<ArrayBuffer> {
 }
 
 let cachedNoiseBuf: AudioBuffer | null = null;
-function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   if (cachedNoiseBuf && cachedNoiseBuf.sampleRate === ctx.sampleRate) {
     return cachedNoiseBuf;
   }
@@ -32,14 +32,17 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
  * Every voice routes through per-track pan, gain, tone, and soft-clip saturation.
  */
 export function triggerDrumVoice(
-  ctx: AudioContext,
+  ctx: BaseAudioContext,
   destination: AudioNode,
   track: DrumTrack,
   velocity = 0.9,
   accent = false,
-  timeOffsetSec = 0
+  timeOffsetSec = 0,
+  absoluteTime?: number
 ): void {
-  const t = ctx.currentTime + Math.max(0, timeOffsetSec);
+  const t = absoluteTime !== undefined
+    ? Math.max(ctx.currentTime, absoluteTime + Math.max(0, timeOffsetSec))
+    : ctx.currentTime + Math.max(0, timeOffsetSec);
   const vel = Math.max(0.1, Math.min(1.25, velocity * (accent ? 1.24 : 1.0) * track.gain));
   const pitchMul = Math.pow(2, track.pitch / 12);
   const decay = Math.max(0.03, Math.min(1.5, track.decay));
@@ -58,6 +61,7 @@ export function triggerDrumVoice(
   panner.connect(destination);
 
   const cleanup = (endTime: number) => {
+    if (typeof (ctx as AudioContext).destination?.context === 'undefined' || !('close' in ctx)) return;
     setTimeout(() => {
       try {
         outGain.disconnect();
@@ -257,14 +261,15 @@ export function triggerDrumVoice(
  * Polyphonic Analog Sub/Saw Synth voice for the V2 Piano Roll.
  */
 export function triggerPianoSynthNote(
-  ctx: AudioContext,
+  ctx: BaseAudioContext,
   destination: AudioNode,
   midiNote: number,
   durationSec: number,
   velocity = 0.8,
-  filterCutoff = 3200
+  filterCutoff = 3200,
+  absoluteTime?: number
 ): void {
-  const t = ctx.currentTime;
+  const t = absoluteTime !== undefined ? Math.max(ctx.currentTime, absoluteTime) : ctx.currentTime;
   const freq = 440 * Math.pow(2, (midiNote - 69) / 12);
 
   const osc1 = ctx.createOscillator();
@@ -302,12 +307,14 @@ export function triggerPianoSynthNote(
   osc1.stop(end);
   osc2.stop(end);
 
-  setTimeout(() => {
-    try {
-      filter.disconnect();
-      env.disconnect();
-    } catch {
-      // ignored
-    }
-  }, (end - ctx.currentTime + 0.1) * 1000);
+  if ('close' in ctx) {
+    setTimeout(() => {
+      try {
+        filter.disconnect();
+        env.disconnect();
+      } catch {
+        // ignored
+      }
+    }, (end - ctx.currentTime + 0.1) * 1000);
+  }
 }

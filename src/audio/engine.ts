@@ -514,18 +514,19 @@ export class SonicAudioEngine {
 
   /**
    * V2: Trigger a synthesized analog/FM Drum Machine voice routed to DRUMS bus.
+   * Supports optional hardware AudioContext.currentTime scheduling for zero-jitter timing.
    */
-  triggerDrum(track: DrumTrack, velocity = 0.9, accent = false, timeOffsetSec = 0): void {
+  triggerDrum(track: DrumTrack, velocity = 0.9, accent = false, timeOffsetSec = 0, absoluteTime?: number): void {
     if (!this.ctx || !this.buses.drums) return;
-    triggerDrumVoice(this.ctx, this.buses.drums.input, track, velocity, accent, timeOffsetSec);
+    triggerDrumVoice(this.ctx, this.buses.drums.input, track, velocity, accent, timeOffsetSec, absoluteTime);
   }
 
   /**
    * V2: Trigger a polyphonic Analog Sub/Saw synth note routed to SYNTH bus.
    */
-  triggerSynthNote(midiNote: number, durationSec: number, velocity = 0.8, filterCutoff = 3200): void {
+  triggerSynthNote(midiNote: number, durationSec: number, velocity = 0.8, filterCutoff = 3200, absoluteTime?: number): void {
     if (!this.ctx || !this.buses.synth) return;
-    triggerPianoSynthNote(this.ctx, this.buses.synth.input, midiNote, durationSec, velocity, filterCutoff);
+    triggerPianoSynthNote(this.ctx, this.buses.synth.input, midiNote, durationSec, velocity, filterCutoff, absoluteTime);
   }
 
   /**
@@ -660,12 +661,12 @@ export class SonicAudioEngine {
   }
 
   /**
-   * Metronome click synthesizer synced to BPM.
+   * Metronome click synthesizer synced to BPM (with optional exact AudioContext time).
    */
-  triggerMetronome(accent = false): void {
+  triggerMetronome(accent = false, absoluteTime?: number): void {
     const ctx = this.ctx;
     if (!ctx || !this.masterGain) return;
-    const now = ctx.currentTime;
+    const now = absoluteTime !== undefined ? Math.max(ctx.currentTime, absoluteTime) : ctx.currentTime;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.frequency.value = accent ? 1480 : 980;

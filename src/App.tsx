@@ -34,6 +34,8 @@ import { SYNTH_PRESETS } from './audio/synthEngine';
 import { createInitialFxModules } from './audio/fxRackEngine';
 import { audioEngine, INITIAL_MIXER_CHANNELS } from './audio/engine';
 import { downloadAudioBufferAsWav, downloadBlob } from './audio/wavExport';
+import { renderArrangementOffline } from './audio/offlineRender';
+import { loadPersistedCustomSamples, loadSessionState, persistCustomSample, saveSessionState } from './audio/persistence';
 import {
   analyzeSampleDNA,
   blendSonicAlchemyBuffers,
@@ -89,8 +91,6 @@ import { MixScreen } from './screens/MixScreen';
 import { LiveScreen } from './screens/LiveScreen';
 import { StudioScreen } from './screens/StudioScreen';
 import { LibraryScreen } from './screens/LibraryScreen';
-
-const STORAGE_KEY = 'sonic-lab-state-v1';
 
 const DEFAULT_PARAMS: SamplerParams = {
   trimStart: 0,
@@ -360,22 +360,27 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
-  // Load persisted metadata from localStorage
+  // Load full persisted session from localStorage (fallback safe)
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed.projectName) setProjectName(parsed.projectName);
-        if (parsed.bpm) setBpm(parsed.bpm);
-        if (parsed.musicalKey) setMusicalKey(parsed.musicalKey);
-        if (parsed.keyboardLayout) setKeyboardLayout(parsed.keyboardLayout);
-        if (Array.isArray(parsed.recentProjects)) setRecentProjects(parsed.recentProjects);
-        if (typeof parsed.reducedMotion === 'boolean') setReducedMotion(parsed.reducedMotion);
-      }
-    } catch {
-      // ignore corrupted storage
-    }
+    const parsed = loadSessionState();
+    if (!parsed) return;
+    if (parsed.projectName) setProjectName(parsed.projectName);
+    if (typeof parsed.bpm === 'number') setBpm(parsed.bpm);
+    if (parsed.musicalKey) setMusicalKey(parsed.musicalKey);
+    if (parsed.keyboardLayout) setKeyboardLayout(parsed.keyboardLayout);
+    if (Array.isArray(parsed.recentProjects)) setRecentProjects(parsed.recentProjects);
+    if (typeof parsed.reducedMotion === 'boolean') setReducedMotion(parsed.reducedMotion);
+    if (typeof parsed.swing === 'number') setSwing(parsed.swing);
+    if (parsed.patternLength === 16 || parsed.patternLength === 32) setPatternLength(parsed.patternLength);
+    if (parsed.activeBankId) setActiveBankId(parsed.activeBankId);
+    if (Array.isArray(parsed.beatBanks) && parsed.beatBanks.length > 0) setBeatBanks(parsed.beatBanks);
+    if (Array.isArray(parsed.automationLanes) && parsed.automationLanes.length > 0) setAutomationLanes(parsed.automationLanes);
+    if (Array.isArray(parsed.studioRows) && parsed.studioRows.length > 0) setStudioRows(parsed.studioRows);
+    if (parsed.synthPresetId) setSynthPresetId(parsed.synthPresetId);
+    if (parsed.synthParams) setSynthParams(parsed.synthParams);
+    if (Array.isArray(parsed.fxModules) && parsed.fxModules.length > 0) setFxModules(parsed.fxModules);
+    if (Array.isArray(parsed.mixerChannels) && parsed.mixerChannels.length > 0) setMixerChannels(parsed.mixerChannels);
+    if (parsed.granularParams) setGranularParams(parsed.granularParams);
   }, []);
 
   // Sync reduced motion attribute on root
@@ -383,7 +388,7 @@ export function App() {
     document.documentElement.setAttribute('data-reduced-motion', String(reducedMotion));
   }, [reducedMotion]);
 
-  // Persist project cleanly
+  // Persist FULL musical session cleanly to localStorage (debounced 1.1s)
   useEffect(() => {
     const t = window.setTimeout(() => {
       const nowStr = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
@@ -398,26 +403,48 @@ export function App() {
         activeSampleName: activeSample?.name ?? 'Nocturne Break 124',
       };
       const nextRecent = [summary, ...recentProjects.filter((p) => p.name !== projectName)].slice(0, 4);
-      try {
-        localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({
-            projectName,
-            bpm,
-            musicalKey,
-            keyboardLayout,
-            reducedMotion,
-            recentProjects: nextRecent,
-          })
-        );
-        setSavedAt(nowStr);
-        setDirty(false);
-      } catch {
-        // storage full
-      }
-    }, 800);
+      saveSessionState({
+        projectName,
+        bpm,
+        musicalKey,
+        keyboardLayout,
+        reducedMotion,
+        swing,
+        patternLength,
+        activeBankId,
+        beatBanks,
+        automationLanes,
+        studioRows,
+        synthPresetId,
+        synthParams,
+        fxModules,
+        mixerChannels,
+        granularParams,
+        recentProjects: nextRecent,
+      });
+      setSavedAt(nowStr);
+      setDirty(false);
+    }, 1100);
     return () => window.clearTimeout(t);
-  }, [projectName, bpm, musicalKey, activeModule, keyboardLayout, reducedMotion]);
+  }, [
+    projectName,
+    bpm,
+    musicalKey,
+    activeModule,
+    keyboardLayout,
+    reducedMotion,
+    swing,
+    patternLength,
+    activeBankId,
+    beatBanks,
+    automationLanes,
+    studioRows,
+    synthPresetId,
+    synthParams,
+    fxModules,
+    mixerChannels,
+    granularParams,
+  ]);
 
   // Audio initialization (idempotent, unlocks AudioContext + builds studio samples + AudioWorklet decks)
   const initAudio = useCallback(async () => {
@@ -430,8 +457,11 @@ export function App() {
       }
     );
     if (samples.length === 0 && built.length > 0) {
-      setSamples(built);
-      const initialSample = built[0];
+      // Restore user-imported & Alchemy hybrid samples from IndexedDB vault
+      const customSaved = audioEngine.ctx ? await loadPersistedCustomSamples(audioEngine.ctx) : [];
+      const merged = [...customSaved, ...built];
+      setSamples(merged);
+      const initialSample = merged[0];
       const detected = detectTransientSlices(initialSample.buffer, sensitivity, 16);
       setSlices(detected);
       setPads((prev) =>
@@ -443,7 +473,13 @@ export function App() {
           color: PAD_COLORS[idx % PAD_COLORS.length],
         }))
       );
-      showToast('Moteur audio actif — 5 samples studio prêts.', 'cyan');
+      showToast(
+        customSaved.length > 0
+          ? `Moteur audio actif — ${built.length} samples studio + ${customSaved.length} perso restaurés.`
+          : 'Moteur audio actif — 5 samples studio prêts.',
+        'cyan'
+      );
+      return merged;
     }
     return built;
   }, [samples.length, sensitivity, showToast]);
@@ -670,35 +706,35 @@ export function App() {
   studioRowsRef.current = studioRows;
 
   useEffect(() => {
-    if (!isPlaying) return;
-    const baseStepMs = (60 / bpm / 4) * 1000;
-    const baseStepSec = baseStepMs / 1000;
+    if (!isPlaying || !audioEngine.ctx) return;
+    const ctx = audioEngine.ctx;
+    const lookaheadMs = 25;
+    const scheduleAheadSec = 0.11;
+    let nextNoteTime = ctx.currentTime + 0.03;
     let step = 0;
     let barCount = 0;
-    let timerId = 0;
-    let cancelled = false;
+    const uiTimers: number[] = [];
 
-    const tick = () => {
-      if (cancelled) return;
-      const len = patternLenRef.current;
-      const curStep = step % len;
-      setCurrentStep(curStep);
-      if (curStep % 16 === 0) {
-        setCurrentBar(barCount % 8);
-        if (curStep > 0 || barCount > 0) {
-          barCount = (barCount + 1) % 8;
-        }
-      }
-      const activeBarIdx = barCount % 8;
+    const scheduleStep = (curStep: number, absBar: number, time: number) => {
+      const baseStepSec = 60 / bpm / 4;
+      const delayMs = Math.max(0, (time - ctx.currentTime) * 1000);
+      uiTimers.push(
+        window.setTimeout(() => {
+          setCurrentStep(curStep);
+          setCurrentBar(absBar % 8);
+        }, delayMs)
+      );
+
+      const activeBarIdx = absBar % 8;
       const rowActive = (id: StudioRow['id']) =>
         !songModeRef.current ||
         (studioRowsRef.current.find((r) => r.id === id)?.bars[activeBarIdx] ?? false);
 
       if (metroRef.current && curStep % 4 === 0) {
-        audioEngine.triggerMetronome(curStep === 0);
+        audioEngine.triggerMetronome(curStep === 0, time);
       }
 
-      // Live DSP Automation Lanes (modulated every step)
+      // Live DSP Automation Lanes
       const autoIdx = curStep % 16;
       const lanes = autoRef.current;
       const cutoffLane = lanes.find((l) => l.target === 'filterCutoff');
@@ -723,13 +759,16 @@ export function App() {
         const sStep = curStep % 16;
         patternRef.current.forEach((row, rIdx) => {
           if (row[sStep]) {
-            triggerPadRef.current(rIdx, sStep % 4 === 0 ? 0.96 : 0.78);
+            uiTimers.push(
+              window.setTimeout(() => {
+                triggerPadRef.current(rIdx, sStep % 4 === 0 ? 0.96 : 0.78);
+              }, delayMs)
+            );
           }
         });
       }
 
       if (activeModRef.current !== 'sampler' && rowActive('drums')) {
-        // V2 BEAT LAB: 8-Voice Drum Machine (with Solo/Mute, Probability & Ratchets)
         const bank = beatBankRef.current;
         const anySolo = bank.tracks.some((t) => t.solo);
         bank.tracks.forEach((tr) => {
@@ -740,7 +779,7 @@ export function App() {
           const hits = st.ratchet || 1;
           for (let h = 0; h < hits; h++) {
             const offset = (h / hits) * baseStepSec;
-            audioEngine.triggerDrum(tr, st.velocity * (h === 0 ? 1 : 0.72), st.accent && h === 0, offset);
+            audioEngine.triggerDrum(tr, st.velocity * (h === 0 ? 1 : 0.72), st.accent && h === 0, offset, time);
           }
         });
       }
@@ -752,25 +791,37 @@ export function App() {
           .filter((n) => n.startStep === pStep)
           .forEach((n) => {
             if (pianoVoiceRef.current === 'synth') {
-              audioEngine.triggerSynthNote(n.midi, baseStepSec * n.length * 0.92, n.velocity, liveCutoff);
+              audioEngine.triggerSynthNote(n.midi, baseStepSec * n.length * 0.92, n.velocity, liveCutoff, time);
             } else {
-              void triggerSliceRef.current(selectedSliceIndex, n.midi - 60, n.velocity);
+              uiTimers.push(
+                window.setTimeout(() => {
+                  void triggerSliceRef.current(selectedSliceIndex, n.midi - 60, n.velocity);
+                }, delayMs)
+              );
             }
           });
       }
-
-      // Compute swing delay for odd 16th steps
-      const isEven = curStep % 2 === 0;
-      const swingShift = baseStepMs * swingRef.current * 0.5;
-      const nextDelay = Math.max(25, baseStepMs + (isEven ? swingShift : -swingShift));
-      step = (step + 1) % len;
-      timerId = window.setTimeout(tick, nextDelay);
     };
 
-    tick();
+    const scheduler = () => {
+      const len = patternLenRef.current;
+      const baseStepSec = 60 / bpm / 4;
+      while (nextNoteTime < ctx.currentTime + scheduleAheadSec) {
+        const curStep = step % len;
+        if (curStep === 0 && step > 0) barCount = (barCount + 1) % 8;
+        scheduleStep(curStep, barCount, nextNoteTime);
+        const isEven = curStep % 2 === 0;
+        const swingShift = baseStepSec * swingRef.current * 0.5;
+        nextNoteTime += Math.max(0.025, baseStepSec + (isEven ? swingShift : -swingShift));
+        step++;
+      }
+    };
+
+    const intervalId = window.setInterval(scheduler, lookaheadMs);
+    scheduler();
     return () => {
-      cancelled = true;
-      window.clearTimeout(timerId);
+      window.clearInterval(intervalId);
+      uiTimers.forEach((t) => window.clearTimeout(t));
     };
   }, [isPlaying, bpm, selectedSliceIndex]);
 
@@ -842,6 +893,12 @@ export function App() {
         }
       }
 
+      if (e.key === 'Escape') {
+        setModalMode(null);
+        setIntelOpen(false);
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && lower === 'i') {
         e.preventDefault();
         setIntelOpen((v) => !v);
@@ -906,8 +963,9 @@ export function App() {
         setSamples((prev) => [newSample, ...prev]);
         setActiveSampleId(newSample.id);
         applySlicesForSample(newSample);
+        void persistCustomSample(newSample);
         setActiveModule('sampler');
-        showToast(`Sample importé : ${newSample.name}`, 'cyan');
+        showToast(`Sample importé & sauvegardé : ${newSample.name}`, 'cyan');
       } catch {
         showToast('Impossible de décoder ce fichier audio.', 'alert');
       }
@@ -1164,8 +1222,9 @@ export function App() {
       setSamples((prev) => [hybrid, ...prev]);
       setActiveSampleId(hybrid.id);
       applySlicesForSample(hybrid);
+      void persistCustomSample(hybrid);
       setActiveModule('sampler');
-      showToast(`Hybride créé : ${hybrid.name}`, 'uv');
+      showToast(`Hybride créé & sauvegardé : ${hybrid.name}`, 'uv');
     },
     [initAudio, samples, applySlicesForSample, showToast]
   );
@@ -2022,14 +2081,22 @@ export function App() {
               showToast('Console réinitialisée à 0 dB.', 'cyan');
             }}
             onExportWav={() => {
-              const targetBuf =
-                loopSlots.find((sl) => sl.buffer)?.buffer ?? activeSample?.buffer;
-              if (!targetBuf) {
-                showToast('Activez l’audio ou capturez une boucle avant export.', 'amber');
-                return;
-              }
-              downloadAudioBufferAsWav(targetBuf, `${projectName}_master`);
-              showToast('Export WAV 16-bit généré.', 'cyan');
+              showToast('Rendu offline 8 mesures en cours…', 'amber');
+              void renderArrangementOffline({
+                bpm,
+                swing,
+                patternLength,
+                bank: activeBank,
+                studioRows,
+                songMode,
+                mixerChannels,
+                masterVolume,
+                bars: 8,
+                sampleRate: audioEngine.ctx?.sampleRate ?? 48000,
+              }).then((rendered) => {
+                downloadAudioBufferAsWav(rendered, `${projectName}_8bars_master`);
+                showToast(`Bounce offline réussi (${rendered.duration.toFixed(1)}s, 16-bit WAV).`, 'cyan');
+              });
             }}
           />
         )}
@@ -2151,13 +2218,22 @@ export function App() {
             }}
             onImportProjectJson={() => projectImportRef.current?.click()}
             onExportWav={() => {
-              const targetBuf = loopSlots.find((sl) => sl.buffer)?.buffer ?? activeSample?.buffer;
-              if (!targetBuf) {
-                showToast('Activez l’audio avant export.', 'amber');
-                return;
-              }
-              downloadAudioBufferAsWav(targetBuf, `${projectName}_arrangement`);
-              showToast('Export WAV 16-bit généré.', 'cyan');
+              showToast('Rendu offline 8 mesures en cours…', 'amber');
+              void renderArrangementOffline({
+                bpm,
+                swing,
+                patternLength,
+                bank: activeBank,
+                studioRows,
+                songMode,
+                mixerChannels,
+                masterVolume,
+                bars: 8,
+                sampleRate: audioEngine.ctx?.sampleRate ?? 48000,
+              }).then((rendered) => {
+                downloadAudioBufferAsWav(rendered, `${projectName}_arrangement_8bars`);
+                showToast(`Bounce offline réussi (${rendered.duration.toFixed(1)}s, 16-bit WAV).`, 'cyan');
+              });
             }}
           />
         )}
