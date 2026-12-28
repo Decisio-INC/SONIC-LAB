@@ -1,0 +1,84 @@
+/* SONIC LAB — Design System: Obsidian Monograph v1.0 */
+
+:root {
+  /* Surface hierarchy (matte anodized dark hardware) */
+  --bg-void: #060708;
+  --bg-obsidian: #0b0d10;
+  --bg-graphite: #111419;
+  --bg-panel: #14181e;
+  --bg-elevated: #191e26;
+  --bg-raised: #202630;
+  --bg-brushed: linear-gradient(180deg, #1b2028 0%, #13171d 52%, #171b22 100%);
+  --bg-brushed-h: linear-gradient(90deg, #171b21 0%, #1d222b 48%, #15191f 100%);
+
+  /* Machined chassis seams & catchlights */
+  --border-subtle: rgba(220, 232, 244, 0.055);
+  --border-hairline: rgba(220, 232, 244, 0.095);
+  --border-spec: rgba(226, 238, 250, 0.16);
+  --border-strong: rgba(226, 238, 250, 0.24);
+
+  /* Typography inks */
+  --ink-pure: #f1f5f9;
+  --ink-bright: #dce3ec;
+  --ink-titanium: #8c97a8;
+  --ink-muted: #5a6474;
+  --ink-dim: #3d4552;
+
+  /* Semantic luminous signals (strict parsimony) */
+  --accent-cyan: #2ce5d8;
+  --accent-cyan-dim: rgba(44, 229, 216, 0.14);
+  --accent-cyan-glow: rgba(44, 229, 216, 0.35);
+
+  --accent-ice: #7ad7ff;
+  --accent-ice-dim: rgba(122, 215, 255, 0.14);
+
+  --accent-amber: #f5a623;
+  --accent-amber-dim: rgba(245, 166, 35, 0.15);
+  --accent-amber-glow: rgba(245, 166, 35, 0.38);
+
+  --accent-uv: #8c6bff;
+  --accent-uv-dim: rgba(140, 107, 255, 0.16);
+
+  --accent-ok: #2ee58a;
+  --accent-ok-dim: rgba(46, 229, 138, 0.14);
+
+  --accent-alert: #ff4d5e;
+  --accent-alert-dim: rgba(255, 77, 94, 0.16);
+
+  /* Typography families */
+  --font-ui: 'Space Grotesk', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, monospace;
+  --font-editorial: 'Instrument Serif', Georgia, serif;
+
+  /* Radii (crisp industrial chamfers, never bloated pills) */
+  --r-xs: 2px;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+
+  /* Layout metrics (5-zone instrument shell) */
+  --topbar-h: 52px;
+  --rail-w: 66px;
+  --inspector-w: 300px;
+  --statusbar-h: 28px;
+
+  /* Shadows */
+  --shadow-recess: inset 0 1px 0 rgba(0, 0, 0, 0.65), inset 0 2px 8px rgba(0, 0, 0, 0.45);
+  --shadow-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.55);
+  --shadow-raised: 0 2px 6px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-float: 0 16px 48px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-spec);
+
+  /* Motion */
+  --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 110ms;
+  --t-mid: 200ms;
+}
+
+@media (min-width: 2200px) {
+  :root {
+    --topbar-h: 56px;
+    --rail-w: 72px;
+    --inspector-w: 336px;
+    --statusbar-h: 30px;
+  }
+}

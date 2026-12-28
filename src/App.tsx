@@ -1,0 +1,1409 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  AudioTelemetry,
+  KeyboardLayout,
+  MidiDeviceInfo,
+  ModuleId,
+  PadConfig,
+  ProjectSummary,
+  SampleItem,
+  SamplerParams,
+  SamplerViewMode,
+  ScratchDeckState,
+  ScratchTelemetry,
+  SliceMarker,
+  ToastMessage,
+} from './types/sonic';
+import { audioEngine } from './audio/engine';
+import {
+  analyzeSampleDNA,
+  buildEqualSlices,
+  cropAudioBuffer,
+  destroyAndRebuildBuffer,
+  detectTransientSlices,
+  normalizeAudioBuffer,
+  reverseAudioBuffer,
+} from './audio/dsp';
+import { RealMidiController } from './audio/midi';
+import type { ScratchGesture } from './audio/scratchEngine';
+import {
+  IconBeat,
+  IconFX,
+  IconGranular,
+  IconHome,
+  IconInspector,
+  IconKeyboard,
+  IconLibrary,
+  IconLive,
+  IconLoop,
+  IconMetronome,
+  IconMix,
+  IconPlay,
+  IconRecord,
+  IconRedo,
+  IconSampler,
+  IconScratch,
+  IconSettings,
+  IconStop,
+  IconStudio,
+  IconSynth,
+  IconUndo,
+  SonicLogoMark,
+} from './components/Icons';
+import { StereoVUMeter } from './components/StereoVUMeter';
+import { KEYBOARD_MAP, VirtualKeyboard, type ChordMode } from './components/VirtualKeyboard';
+import { ContextualInspector } from './components/ContextualInspector';
+import { PreferencesModal } from './components/PreferencesModal';
+import { HomeScreen } from './screens/HomeScreen';
+import { SamplerScreen } from './screens/SamplerScreen';
+import { ScratchScreen } from './screens/ScratchScreen';
+import { RoadmapModuleScreen } from './screens/RoadmapModuleScreen';
+
+const STORAGE_KEY = 'sonic-lab-state-v1';
+
+const DEFAULT_PARAMS: SamplerParams = {
+  trimStart: 0,
+  trimEnd: 1,
+  loopEnabled: false,
+  loopStart: 0,
+  loopEnd: 1,
+  pitch: 0,
+  fine: 0,
+  reverse: false,
+  gain: 0.92,
+  pan: 0,
+  attack: 0.004,
+  decay: 0.18,
+  sustain: 0.88,
+  release: 0.22,
+  filterMode: 'lowpass',
+  filterCutoff: 15500,
+  filterResonance: 1.2,
+  drive: 0.06,
+  delaySend: 0.14,
+  delayTime: 0.24,
+  delayFeedback: 0.34,
+  reverbSend: 0.18,
+  lfoRate: 2.4,
+  lfoDepth: 0.35,
+  lfoTarget: 'none',
+};
+
+const PAD_COLORS = ['#2CE5D8', '#F5A623', '#7AD7FF', '#8C6BFF', '#2EE58A', '#2CE5D8', '#F5A623', '#7AD7FF'];
+
+const DEFAULT_PATTERN: boolean[][] = [
+  [true, false, false, false, false, false, true, false, false, false, true, false, false, false, false, false],
+  [false, false, false, false, true, false, false, false, false, false, false, false, true, false, false, false],
+  [false, false, true, false, false, false, true, false, false, false, true, false, false, false, true, false],
+  [false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, true],
+  [false, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false],
+  [false, false, false, true, false, false, false, false, false, false, false, true, false, false, false, false],
+  [false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, false],
+  [false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false],
+];
+
+const NAV_ITEMS: Array<{ id: ModuleId; label: string; core: boolean; icon: React.FC<{ size?: number }> }> = [
+  { id: 'home', label: 'HOME', core: true, icon: IconHome },
+  { id: 'sampler', label: 'SAMPLER', core: true, icon: IconSampler },
+  { id: 'scratch', label: 'SCRATCH', core: true, icon: IconScratch },
+  { id: 'studio', label: 'STUDIO', core: false, icon: IconStudio },
+  { id: 'beat', label: 'BEAT LAB', core: false, icon: IconBeat },
+  { id: 'synth', label: 'SYNTH', core: false, icon: IconSynth },
+  { id: 'fx', label: 'FX LAB', core: false, icon: IconFX },
+  { id: 'granular', label: 'GRANULAR', core: false, icon: IconGranular },
+  { id: 'live', label: 'LIVE', core: false, icon: IconLive },
+  { id: 'mix', label: 'MIX', core: false, icon: IconMix },
+  { id: 'library', label: 'LIBRARY', core: false, icon: IconLibrary },
+];
+
+const CHORD_INTERVALS: Record<ChordMode, number[]> = {
+  off: [0],
+  maj: [0, 4, 7],
+  min: [0, 3, 7],
+  '7th': [0, 4, 7, 10],
+  sus4: [0, 5, 7],
+};
+
+const MUSICAL_KEYS = ['C min', 'D min', 'E min', 'F min', 'G min', 'A min', 'F maj', 'C maj'];
+
+export function App() {
+  const [activeModule, setActiveModule] = useState<ModuleId>('home');
+  const [projectName, setProjectName] = useState('Nocturne Session 01');
+  const [bpm, setBpm] = useState(124);
+  const [timeSig] = useState('4/4');
+  const [musicalKey, setMusicalKey] = useState('F min');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [loopEnabled, setLoopEnabled] = useState(true);
+  const [metronomeOn, setMetronomeOn] = useState(false);
+  const [masterVolume, setMasterVolume] = useState(0.85);
+  const [savedAt, setSavedAt] = useState<string>('Maintenant');
+  const [dirty, setDirty] = useState(false);
+
+  const [samples, setSamples] = useState<SampleItem[]>([]);
+  const [activeSampleId, setActiveSampleId] = useState<string>('nocturne-break');
+  const [slices, setSlices] = useState<SliceMarker[]>([]);
+  const [selectedSliceIndex, setSelectedSliceIndex] = useState(0);
+  const [playingSliceIndex, setPlayingSliceIndex] = useState<number | null>(null);
+  const [sensitivity, setSensitivity] = useState(0.58);
+  const [samplerView, setSamplerView] = useState<SamplerViewMode>('waveform');
+  const [samplerParams, setSamplerParams] = useState<SamplerParams>(DEFAULT_PARAMS);
+  const [pads, setPads] = useState<PadConfig[]>(() =>
+    Array.from({ length: 16 }, (_, i) => ({
+      index: i,
+      sampleId: 'nocturne-break',
+      sliceIndex: i,
+      label: `S${String(i + 1).padStart(2, '0')}`,
+      color: PAD_COLORS[i % PAD_COLORS.length],
+      midiNote: 36 + i,
+      mode: 'oneshot',
+      chokeGroup: i === 2 || i === 3 ? 1 : 0,
+      gain: 1,
+      pan: 0,
+      pitch: 0,
+      reverse: false,
+    }))
+  );
+  const [selectedPadIndex, setSelectedPadIndex] = useState(0);
+  const [pattern, setPattern] = useState<boolean[][]>(DEFAULT_PATTERN);
+  const [currentStep, setCurrentStep] = useState(0);
+  const [isResampling, setIsResampling] = useState(false);
+
+  // Undo / Redo for Sampler parameters
+  const [undoStack, setUndoStack] = useState<SamplerParams[]>([]);
+  const [redoStack, setRedoStack] = useState<SamplerParams[]>([]);
+
+  // Scratch dual-deck state
+  const [deckA, setDeckA] = useState<ScratchDeckState>({
+    id: 'A',
+    sampleId: 'fresh-cut',
+    playing: false,
+    motorOn: true,
+    pitchRange: 0.16,
+    pitchOffset: 0,
+    gain: 0.92,
+    eqLow: 0,
+    eqMid: 0,
+    eqHigh: 0,
+    filter: 0,
+    cuePoints: [0.0, 0.25, 0.44],
+    vinylCrackle: 0.1,
+    looping: true,
+    loopIn: 0,
+    loopOut: 1,
+  });
+  const [deckB, setDeckB] = useState<ScratchDeckState>({
+    id: 'B',
+    sampleId: 'nocturne-break',
+    playing: false,
+    motorOn: true,
+    pitchRange: 0.08,
+    pitchOffset: 0,
+    gain: 0.9,
+    eqLow: 0,
+    eqMid: 0,
+    eqHigh: 0,
+    filter: 0,
+    cuePoints: [0.0, 0.5, null],
+    vinylCrackle: 0.06,
+    looping: true,
+    loopIn: 0,
+    loopOut: 1,
+  });
+  const [crossfader, setCrossfader] = useState(0.5);
+  const [crossfaderCurve, setCrossfaderCurve] = useState(0.82);
+  const [crossfaderReverse, setCrossfaderReverse] = useState(false);
+  const telemetryARef = useRef<ScratchTelemetry>({ position: 0, rate: 0, angle: 0, active: false });
+  const telemetryBRef = useRef<ScratchTelemetry>({ position: 0, rate: 0, angle: 0, active: false });
+
+  // Shell & Accessibility
+  const [inspectorOpen, setInspectorOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1180 : true
+  );
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [keyboardLayout, setKeyboardLayout] = useState<KeyboardLayout>('AZERTY');
+  const [keyboardOctave, setKeyboardOctave] = useState(3);
+  const [keyboardVelocity, setKeyboardVelocity] = useState(0.9);
+  const [chordMode, setChordMode] = useState<ChordMode>('off');
+  const [arpEnabled, setArpEnabled] = useState(false);
+  const [arpDivision, setArpDivision] = useState<'1/8' | '1/16' | '1/12'>('1/16');
+  const [activeNotes, setActiveNotes] = useState<Set<number>>(new Set());
+  const heldVoicesRef = useRef<Map<number, Array<() => void>>>(new Map());
+  const heldNotesOrderRef = useRef<number[]>([]);
+  const arpStepRef = useRef(0);
+
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const [modalMode, setModalMode] = useState<null | 'preferences' | 'onboarding'>(null);
+
+  const [audioTelemetry, setAudioTelemetry] = useState<AudioTelemetry>({
+    sampleRate: 48000,
+    latencyMs: 0,
+    rmsLeft: 0,
+    rmsRight: 0,
+    peakLeft: 0,
+    peakRight: 0,
+    clipLeft: false,
+    clipRight: false,
+    cpuLoadPct: 0,
+    state: 'uninitialized',
+  });
+
+  const [midiDevices, setMidiDevices] = useState<MidiDeviceInfo[]>([]);
+  const [midiStatus, setMidiStatus] = useState<'idle' | 'unsupported' | 'denied' | 'ready'>('idle');
+  const [recentProjects, setRecentProjects] = useState<ProjectSummary[]>([]);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const sliceFlashTimerRef = useRef<number | null>(null);
+  const midiControllerRef = useRef<RealMidiController | null>(null);
+
+  const activeSample = samples.find((s) => s.id === activeSampleId) ?? samples[0];
+
+  const showToast = useCallback((text: string, tone: ToastMessage['tone'] = 'cyan') => {
+    setToast({ id: Date.now(), text, tone });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  }, []);
+
+  // Load persisted metadata from localStorage
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.projectName) setProjectName(parsed.projectName);
+        if (parsed.bpm) setBpm(parsed.bpm);
+        if (parsed.musicalKey) setMusicalKey(parsed.musicalKey);
+        if (parsed.keyboardLayout) setKeyboardLayout(parsed.keyboardLayout);
+        if (Array.isArray(parsed.recentProjects)) setRecentProjects(parsed.recentProjects);
+        if (typeof parsed.reducedMotion === 'boolean') setReducedMotion(parsed.reducedMotion);
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+  }, []);
+
+  // Sync reduced motion attribute on root
+  useEffect(() => {
+    document.documentElement.setAttribute('data-reduced-motion', String(reducedMotion));
+  }, [reducedMotion]);
+
+  // Persist project cleanly
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      const nowStr = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+      const summary: ProjectSummary = {
+        id: 'current',
+        name: projectName,
+        bpm,
+        musicalKey,
+        timeSig,
+        updatedAt: nowStr,
+        lastModule: activeModule,
+        activeSampleName: activeSample?.name ?? 'Nocturne Break 124',
+      };
+      const nextRecent = [summary, ...recentProjects.filter((p) => p.name !== projectName)].slice(0, 4);
+      try {
+        localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            projectName,
+            bpm,
+            musicalKey,
+            keyboardLayout,
+            reducedMotion,
+            recentProjects: nextRecent,
+          })
+        );
+        setSavedAt(nowStr);
+        setDirty(false);
+      } catch {
+        // storage full
+      }
+    }, 800);
+    return () => window.clearTimeout(t);
+  }, [projectName, bpm, musicalKey, activeModule, keyboardLayout, reducedMotion]);
+
+  // Audio initialization (idempotent, unlocks AudioContext + builds studio samples + AudioWorklet decks)
+  const initAudio = useCallback(async () => {
+    const built = await audioEngine.ensureInitialized(
+      (t) => {
+        telemetryARef.current = t;
+      },
+      (t) => {
+        telemetryBRef.current = t;
+      }
+    );
+    if (samples.length === 0 && built.length > 0) {
+      setSamples(built);
+      const initialSample = built[0];
+      const detected = detectTransientSlices(initialSample.buffer, sensitivity, 16);
+      setSlices(detected);
+      setPads((prev) =>
+        prev.map((p, idx) => ({
+          ...p,
+          sampleId: initialSample.id,
+          sliceIndex: idx % detected.length,
+          label: detected[idx % detected.length]?.label ?? `S${String(idx + 1).padStart(2, '0')}`,
+          color: PAD_COLORS[idx % PAD_COLORS.length],
+        }))
+      );
+      showToast('Moteur audio actif — 5 samples studio prêts.', 'cyan');
+    }
+    return built;
+  }, [samples.length, sensitivity, showToast]);
+
+  // Poll real stereo VU meters & CPU/latency telemetry at ~20Hz
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setAudioTelemetry(audioEngine.getTelemetry());
+    }, 55);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Sync master volume
+  useEffect(() => {
+    audioEngine.setMasterGain(masterVolume);
+  }, [masterVolume]);
+
+  // Sync crossfader
+  useEffect(() => {
+    audioEngine.setCrossfader(crossfader, crossfaderCurve, crossfaderReverse);
+  }, [crossfader, crossfaderCurve, crossfaderReverse]);
+
+  // Helper to apply slices for a sample
+  const applySlicesForSample = useCallback((sample: SampleItem, sens = sensitivity) => {
+    const nextSlices = detectTransientSlices(sample.buffer, sens, 16);
+    setSlices(nextSlices);
+    setSelectedSliceIndex(0);
+    setPads((prev) =>
+      prev.map((p, idx) => ({
+        ...p,
+        sampleId: sample.id,
+        sliceIndex: idx % nextSlices.length,
+        label: nextSlices[idx % nextSlices.length]?.label ?? `S${String(idx + 1).padStart(2, '0')}`,
+      }))
+    );
+  }, [sensitivity]);
+
+  // Trigger a slice directly
+  const triggerSlice = useCallback(
+    async (sliceIdx: number, semitoneOffset = 0, velocity = 0.92, overrides?: Partial<PadConfig>) => {
+      let curSample = activeSample;
+      if (!curSample) {
+        const built = await initAudio();
+        curSample = built[0];
+      } else {
+        await audioEngine.ensureInitialized();
+      }
+      if (!curSample) return;
+      const curSlices = slices.length > 0 ? slices : detectTransientSlices(curSample.buffer, sensitivity, 16);
+      const sl = curSlices[sliceIdx % curSlices.length] ?? { start: 0, end: 1 };
+
+      setPlayingSliceIndex(sliceIdx % curSlices.length);
+      if (sliceFlashTimerRef.current) window.clearTimeout(sliceFlashTimerRef.current);
+      sliceFlashTimerRef.current = window.setTimeout(() => setPlayingSliceIndex(null), 190);
+
+      return audioEngine.triggerSampleSlice({
+        buffer: curSample.buffer,
+        startNorm: Math.max(samplerParams.trimStart, sl.start),
+        endNorm: Math.min(samplerParams.trimEnd, Math.max(sl.start + 0.01, sl.end)),
+        params: samplerParams,
+        semitoneOffset: semitoneOffset + (overrides?.pitch ?? 0),
+        velocity,
+        gainOverride: overrides?.gain ?? 1,
+        panOverride: overrides?.pan,
+        reverseOverride: overrides?.reverse,
+        loopOverride: overrides?.mode === 'loop' ? true : undefined,
+        chokeGroup: overrides?.chokeGroup ?? 0,
+        padIndex: overrides?.index ?? -1,
+      });
+    },
+    [activeSample, initAudio, slices, sensitivity, samplerParams]
+  );
+
+  // Trigger a pad
+  const handleTriggerPad = useCallback(
+    (padIndex: number, velocity = 0.92) => {
+      const pad = pads[padIndex];
+      if (!pad) return;
+      setSelectedSliceIndex(pad.sliceIndex);
+      void triggerSlice(pad.sliceIndex, 0, velocity, pad);
+    },
+    [pads, triggerSlice]
+  );
+
+  // Note On / Off for Virtual Keyboard & Real Web MIDI
+  const handleNoteOn = useCallback(
+    (midiNote: number, velocity = 0.9) => {
+      setActiveNotes((prev) => new Set(prev).add(midiNote));
+      if (!heldNotesOrderRef.current.includes(midiNote)) {
+        heldNotesOrderRef.current.push(midiNote);
+      }
+
+      if (arpEnabled) return; // Arpeggiator clock will trigger held notes
+
+      const intervals = CHORD_INTERVALS[chordMode];
+      const stoppers: Array<() => void> = [];
+      const refMidi = 60; // C4 = neutral pitch
+      intervals.forEach((semi) => {
+        void triggerSlice(selectedSliceIndex, midiNote - refMidi + semi, velocity).then((stop) => {
+          if (stop) stoppers.push(stop);
+        });
+      });
+      heldVoicesRef.current.set(midiNote, stoppers);
+    },
+    [arpEnabled, chordMode, selectedSliceIndex, triggerSlice]
+  );
+
+  const handleNoteOff = useCallback((midiNote: number) => {
+    setActiveNotes((prev) => {
+      const next = new Set(prev);
+      next.delete(midiNote);
+      return next;
+    });
+    heldNotesOrderRef.current = heldNotesOrderRef.current.filter((n) => n !== midiNote);
+    const stoppers = heldVoicesRef.current.get(midiNote);
+    if (stoppers) {
+      stoppers.forEach((fn) => fn());
+      heldVoicesRef.current.delete(midiNote);
+    }
+  }, []);
+
+  // Real Web MIDI scanner
+  const scanMidi = useCallback(() => {
+    midiControllerRef.current?.disconnect();
+    const ctrl = new RealMidiController({
+      onDevicesChange: (devices, status) => {
+        setMidiDevices(devices);
+        setMidiStatus(status);
+        if (status === 'ready') {
+          showToast(
+            devices.length > 0
+              ? `MIDI connecté : ${devices[0].name}`
+              : 'Web MIDI prêt — aucun appareil détecté.',
+            devices.length > 0 ? 'cyan' : 'amber'
+          );
+        }
+      },
+      onNoteOn: (note, vel) => {
+        // Pads bank on MIDI notes 36..51, otherwise chromatic keyboard
+        if (note >= 36 && note <= 51 && activeModule === 'sampler') {
+          handleTriggerPad(note - 36, vel);
+        } else {
+          handleNoteOn(note, vel);
+        }
+      },
+      onNoteOff: (note) => handleNoteOff(note),
+      onCC: (cc, val) => {
+        if (cc === 1 || cc === 74) {
+          setSamplerParams((p) => ({ ...p, filterCutoff: 120 + val * 17500 }));
+        } else if (cc === 7) {
+          setMasterVolume(val * 1.2);
+        }
+      },
+    });
+    midiControllerRef.current = ctrl;
+    void ctrl.connect();
+  }, [activeModule, handleNoteOff, handleNoteOn, handleTriggerPad, showToast]);
+
+  useEffect(() => {
+    // Attempt non-intrusive MIDI check on mount
+    if (typeof navigator !== 'undefined' && typeof navigator.requestMIDIAccess === 'function') {
+      scanMidi();
+    }
+    return () => midiControllerRef.current?.disconnect();
+  }, []);
+
+  // BPM-synced 16th-note clock for Pattern Sequencer & Metronome
+  const patternRef = useRef(pattern);
+  patternRef.current = pattern;
+  const metroRef = useRef(metronomeOn);
+  metroRef.current = metronomeOn;
+  const triggerPadRef = useRef(handleTriggerPad);
+  triggerPadRef.current = handleTriggerPad;
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    const stepMs = (60 / bpm / 4) * 1000;
+    let step = 0;
+
+    const tick = () => {
+      setCurrentStep(step);
+      if (metroRef.current && step % 4 === 0) {
+        audioEngine.triggerMetronome(step === 0);
+      }
+      patternRef.current.forEach((row, rIdx) => {
+        if (row[step]) {
+          triggerPadRef.current(rIdx, step % 4 === 0 ? 0.96 : 0.78);
+        }
+      });
+      step = (step + 1) % 16;
+    };
+
+    tick();
+    const id = window.setInterval(tick, stepMs);
+    return () => window.clearInterval(id);
+  }, [isPlaying, bpm]);
+
+  // BPM-synced Arpeggiator clock
+  useEffect(() => {
+    if (!arpEnabled) return;
+    const divFactor = arpDivision === '1/8' ? 2 : arpDivision === '1/12' ? 3 : 4;
+    const ms = (60 / bpm / divFactor) * 1000;
+    const id = window.setInterval(() => {
+      const held = heldNotesOrderRef.current;
+      if (held.length === 0) return;
+      const baseNote = held[arpStepRef.current % held.length];
+      const octJump = Math.floor(arpStepRef.current / held.length) % 2 === 1 ? 12 : 0;
+      arpStepRef.current++;
+      void triggerSlice(selectedSliceIndex, baseNote + octJump - 60, keyboardVelocity * 0.85);
+    }, ms);
+    return () => window.clearInterval(id);
+  }, [arpEnabled, arpDivision, bpm, selectedSliceIndex, keyboardVelocity, triggerSlice]);
+
+  // Global Computer Keyboard handler (isolated from text inputs + AZERTY/QWERTY playable!)
+  useEffect(() => {
+    const downSet = new Set<string>();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+        return;
+      }
+      if (e.repeat) return;
+
+      const lower = e.key.toLowerCase();
+
+      // Undo / Redo
+      if ((e.ctrlKey || e.metaKey) && lower === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        setUndoStack((prev) => {
+          if (prev.length === 0) return prev;
+          const last = prev[prev.length - 1];
+          setRedoStack((r) => [...r, samplerParams]);
+          setSamplerParams(last);
+          showToast('Annulation effectuée.', 'cyan');
+          return prev.slice(0, -1);
+        });
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (lower === 'y' || (lower === 'z' && e.shiftKey))) {
+        e.preventDefault();
+        setRedoStack((prev) => {
+          if (prev.length === 0) return prev;
+          const next = prev[prev.length - 1];
+          setUndoStack((u) => [...u, samplerParams]);
+          setSamplerParams(next);
+          showToast('Action rétablie.', 'cyan');
+          return prev.slice(0, -1);
+        });
+        return;
+      }
+
+      // If keyboard drawer is open, prioritize musical keys over navigation shortcuts!
+      if (keyboardVisible) {
+        const entry = KEYBOARD_MAP[keyboardLayout].find((k) => k.key === lower);
+        if (entry) {
+          e.preventDefault();
+          if (!downSet.has(lower)) {
+            downSet.add(lower);
+            handleNoteOn((keyboardOctave + 1) * 12 + entry.semi, keyboardVelocity);
+          }
+          return;
+        }
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        void initAudio().then(() => setIsPlaying((p) => !p));
+      } else if (lower === 'k') {
+        setKeyboardVisible((v) => !v);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const lower = e.key.toLowerCase();
+      if (!downSet.has(lower)) return;
+      downSet.delete(lower);
+      const entry = KEYBOARD_MAP[keyboardLayout].find((k) => k.key === lower);
+      if (entry) {
+        handleNoteOff((keyboardOctave + 1) * 12 + entry.semi);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [keyboardVisible, keyboardLayout, keyboardOctave, keyboardVelocity, samplerParams, initAudio, handleNoteOn, handleNoteOff, showToast]);
+
+  // Sampler param update with undo snapshot
+  const updateSamplerParams = useCallback((patch: Partial<SamplerParams>) => {
+    setDirty(true);
+    setSamplerParams((prev) => {
+      setUndoStack((u) => [...u.slice(-24), prev]);
+      setRedoStack([]);
+      return { ...prev, ...patch };
+    });
+  }, []);
+
+  // Import real local audio file
+  const handleImportAudioFile = useCallback(
+    async (file: File) => {
+      try {
+        await initAudio();
+        const decoded = await audioEngine.decodeFile(file);
+        const dna = analyzeSampleDNA(decoded, bpm);
+        const newSample: SampleItem = {
+          id: `user-${Date.now()}`,
+          name: file.name.replace(/\.[^.]+$/, ''),
+          category: 'user',
+          key: dna.estimatedKey,
+          bpm: dna.estimatedBpm,
+          durationSec: dna.durationSec,
+          color: '#2CE5D8',
+          source: 'imported',
+          buffer: decoded,
+          dna,
+        };
+        setSamples((prev) => [newSample, ...prev]);
+        setActiveSampleId(newSample.id);
+        applySlicesForSample(newSample);
+        setActiveModule('sampler');
+        showToast(`Sample importé : ${newSample.name}`, 'cyan');
+      } catch {
+        showToast('Impossible de décoder ce fichier audio.', 'alert');
+      }
+    },
+    [initAudio, bpm, applySlicesForSample, showToast]
+  );
+
+  // Offline real DSP buffer replacement helpers
+  const replaceActiveSampleBuffer = useCallback(
+    (newBuffer: AudioBuffer, toastText: string, tone: ToastMessage['tone'] = 'cyan', suffix?: string) => {
+      if (!activeSample) return;
+      const dna = analyzeSampleDNA(newBuffer, activeSample.bpm);
+      const updated: SampleItem = {
+        ...activeSample,
+        name: suffix ? `${activeSample.name} ${suffix}` : activeSample.name,
+        buffer: newBuffer,
+        dna,
+        durationSec: dna.durationSec,
+        source: 'transformed',
+      };
+      setSamples((prev) => prev.map((s) => (s.id === activeSample.id ? updated : s)));
+      applySlicesForSample(updated);
+      setSamplerParams((p) => ({ ...p, trimStart: 0, trimEnd: 1 }));
+      showToast(toastText, tone);
+    },
+    [activeSample, applySlicesForSample, showToast]
+  );
+
+  // Deck state updater synced straight to AudioWorklet
+  const updateDeck = useCallback(
+    (id: 'A' | 'B', patch: Partial<ScratchDeckState>) => {
+      const setter = id === 'A' ? setDeckA : setDeckB;
+      setter((prev) => {
+        const next = { ...prev, ...patch };
+        const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
+        if (node) {
+          if (patch.sampleId !== undefined) {
+            const s = samples.find((item) => item.id === patch.sampleId);
+            if (s) node.loadBuffer(s.buffer);
+          }
+          if (patch.playing !== undefined) node.setPlaying(next.playing);
+          if (patch.motorOn !== undefined) node.setMotor(next.motorOn);
+          if (patch.pitchOffset !== undefined || patch.pitchRange !== undefined) {
+            node.setRate(1 + next.pitchOffset * next.pitchRange);
+          }
+          if (patch.looping !== undefined) node.setLoop(next.looping, next.loopIn, next.loopOut);
+          if (patch.gain !== undefined) node.setGain(next.gain);
+          if (patch.eqLow !== undefined || patch.eqMid !== undefined || patch.eqHigh !== undefined) {
+            node.setEQ(next.eqLow, next.eqMid, next.eqHigh);
+          }
+          if (patch.filter !== undefined) node.setDjFilter(next.filter);
+          if (patch.vinylCrackle !== undefined) node.setCrackle(next.vinylCrackle);
+        }
+        return next;
+      });
+    },
+    [samples]
+  );
+
+  // Open idea starter from HOME
+  const handleStartIdea = useCallback(
+    async (idea: 'sample' | 'beat' | 'scratch' | 'texture' | 'silence') => {
+      const built = await initAudio();
+      const pool = built.length > 0 ? built : samples;
+      if (idea === 'sample') {
+        const s = pool.find((x) => x.id === 'nocturne-break') ?? pool[0];
+        if (s) {
+          setActiveSampleId(s.id);
+          applySlicesForSample(s, 0.58);
+          setBpm(124);
+          setSamplerView('waveform');
+        }
+        setActiveModule('sampler');
+      } else if (idea === 'scratch') {
+        setActiveModule('scratch');
+        updateDeck('A', { sampleId: 'fresh-cut', playing: false });
+        updateDeck('B', { sampleId: 'nocturne-break', playing: true });
+        audioEngine.deckB?.setRate(1);
+        setCrossfader(0.35);
+        showToast('Platine B lancée — saisissez le vinyle A pour scratcher !', 'amber');
+      } else if (idea === 'beat') {
+        const s = pool.find((x) => x.id === 'sub-808-kit') ?? pool[0];
+        if (s) {
+          setActiveSampleId(s.id);
+          setSlices(buildEqualSlices(s.buffer, 8));
+          setBpm(120);
+          setSamplerView('slice');
+        }
+        setActiveModule('sampler');
+      } else if (idea === 'texture') {
+        const s = pool.find((x) => x.id === 'sub-glass-chord') ?? pool[0];
+        if (s) {
+          setActiveSampleId(s.id);
+          applySlicesForSample(s, 0.4);
+          setMusicalKey('F min');
+          setSamplerParams((p) => ({ ...p, filterCutoff: 4200, reverbSend: 0.48, delaySend: 0.34, lfoTarget: 'filter', lfoDepth: 0.45 }));
+          setSamplerView('spectral');
+        }
+        setActiveModule('sampler');
+      } else {
+        setProjectName('Nouvelle Session');
+        setPattern(Array.from({ length: 8 }, () => new Array(16).fill(false)));
+        setActiveModule('sampler');
+        showToast('Session vierge prête. Déposez un son pour commencer.', 'cyan');
+      }
+    },
+    [initAudio, samples, applySlicesForSample, updateDeck, showToast]
+  );
+
+  // Trigger real AudioWorklet scratch gesture
+  const handleTriggerGesture = useCallback(
+    async (id: 'A' | 'B', gesture: ScratchGesture) => {
+      await initAudio();
+      const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
+      node?.triggerGesture(gesture, () => audioEngine.applyCrossfader());
+      showToast(`Geste ${gesture.toUpperCase()} sur Deck ${id}`, 'amber');
+    },
+    [initAudio, showToast]
+  );
+
+  // Toggle internal Master resample
+  const handleToggleResample = useCallback(async () => {
+    await initAudio();
+    if (!isResampling) {
+      audioEngine.startResample();
+      setIsResampling(true);
+      showToast('Resampling Master actif — jouez vos pads ou scratchs.', 'alert');
+    } else {
+      setIsResampling(false);
+      const buf = await audioEngine.stopResample();
+      if (buf && buf.duration > 0.15) {
+        const dna = analyzeSampleDNA(buf, bpm);
+        const item: SampleItem = {
+          id: `resamp-${Date.now()}`,
+          name: `Resample ${new Date().toLocaleTimeString('fr-FR', { minute: '2-digit', second: '2-digit' })}`,
+          category: 'resampled',
+          key: dna.estimatedKey,
+          bpm,
+          durationSec: dna.durationSec,
+          color: '#F5A623',
+          source: 'recorded',
+          buffer: buf,
+          dna,
+        };
+        setSamples((prev) => [item, ...prev]);
+        setActiveSampleId(item.id);
+        applySlicesForSample(item);
+        showToast('Resampling capturé dans le Sampler.', 'cyan');
+      } else {
+        showToast('Capture trop courte ou silencieuse.', 'amber');
+      }
+    }
+  }, [initAudio, isResampling, bpm, applySlicesForSample, showToast]);
+
+  return (
+    <div className="app-shell">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="audio/*"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleImportAudioFile(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* ── A. TOP TRANSPORT BAR ───────────────────────────────────────── */}
+      <header className="topbar">
+        <div className="topbar-group">
+          <button
+            className="brand-lockup"
+            onClick={() => setActiveModule('home')}
+            title="Retour à HOME"
+          >
+            <SonicLogoMark size={24} />
+            <div className="brand-wordmark">
+              <span className="brand-name">SONIC LAB</span>
+              <span className="brand-tag">CREATE WITHOUT LIMITS</span>
+            </div>
+          </button>
+
+          <div className="project-badge">
+            <span className={`save-dot ${dirty ? 'dirty' : ''}`} title={dirty ? 'Sauvegarde en cours…' : `Projet sauvegardé à ${savedAt}`} />
+            <input
+              className="project-input"
+              value={projectName}
+              onChange={(e) => {
+                setDirty(true);
+                setProjectName(e.target.value);
+              }}
+              aria-label="Nom du projet"
+            />
+          </div>
+        </div>
+
+        {/* Center Machined LCD Tempo + Transport */}
+        <div className="topbar-group">
+          <div className="lcd-strip">
+            <div
+              className="lcd-cell"
+              onWheel={(e) => setBpm((v) => Math.max(60, Math.min(190, v + (e.deltaY < 0 ? 1 : -1))))}
+              title="Molette pour ajuster le BPM"
+              onClick={() => setBpm((v) => (v >= 174 ? 90 : v + 2))}
+            >
+              <span className="lcd-val cyan">{bpm}</span>
+              <span className="lcd-key">BPM</span>
+            </div>
+            <div className="lcd-cell" style={{ minWidth: 46, cursor: 'default' }}>
+              <span className="lcd-val">{timeSig}</span>
+              <span className="lcd-key">SIG</span>
+            </div>
+            <div
+              className="lcd-cell"
+              onClick={() =>
+                setMusicalKey((k) => MUSICAL_KEYS[(MUSICAL_KEYS.indexOf(k) + 1) % MUSICAL_KEYS.length])
+              }
+              title="Cliquer pour changer la tonalité"
+            >
+              <span className="lcd-val">{musicalKey}</span>
+              <span className="lcd-key">KEY</span>
+            </div>
+          </div>
+
+          <div className="transport-row">
+            <button
+              className={`hw-btn icon-only ${isPlaying ? 'active-cyan' : ''}`}
+              onClick={() => void initAudio().then(() => setIsPlaying((p) => !p))}
+              title="Lecture (Espace)"
+            >
+              <IconPlay size={12} />
+            </button>
+            <button
+              className="hw-btn icon-only"
+              onClick={() => {
+                setIsPlaying(false);
+                setCurrentStep(0);
+                audioEngine.deckA?.setPlaying(false);
+                audioEngine.deckB?.setPlaying(false);
+                setDeckA((d) => ({ ...d, playing: false }));
+                setDeckB((d) => ({ ...d, playing: false }));
+              }}
+              title="Stop"
+            >
+              <IconStop size={11} />
+            </button>
+            <button
+              className={`hw-btn icon-only ${isResampling ? 'active-alert' : ''}`}
+              onClick={() => void handleToggleResample()}
+              title="Enregistrer / Resampler le Master"
+            >
+              <IconRecord size={11} />
+            </button>
+            <button
+              className={`hw-btn icon-only ${loopEnabled ? 'active-cyan' : ''}`}
+              onClick={() => setLoopEnabled((v) => !v)}
+              title="Loop"
+            >
+              <IconLoop size={13} />
+            </button>
+            <button
+              className={`hw-btn icon-only ${metronomeOn ? 'active-amber' : ''}`}
+              onClick={() => setMetronomeOn((v) => !v)}
+              title="Métronome"
+            >
+              <IconMetronome size={13} />
+            </button>
+          </div>
+
+          <div className="transport-row">
+            <button
+              className="hw-btn icon-only"
+              disabled={undoStack.length === 0}
+              onClick={() => {
+                const last = undoStack[undoStack.length - 1];
+                if (!last) return;
+                setRedoStack((r) => [...r, samplerParams]);
+                setUndoStack((u) => u.slice(0, -1));
+                setSamplerParams(last);
+              }}
+              title="Undo (Ctrl+Z)"
+            >
+              <IconUndo size={13} />
+            </button>
+            <button
+              className="hw-btn icon-only"
+              disabled={redoStack.length === 0}
+              onClick={() => {
+                const next = redoStack[redoStack.length - 1];
+                if (!next) return;
+                setUndoStack((u) => [...u, samplerParams]);
+                setRedoStack((r) => r.slice(0, -1));
+                setSamplerParams(next);
+              }}
+              title="Redo (Ctrl+Y)"
+            >
+              <IconRedo size={13} />
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Master VU + Volume + Utilities */}
+        <div className="topbar-group">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input
+              type="range"
+              min={0}
+              max={1.3}
+              step={0.01}
+              value={masterVolume}
+              onChange={(e) => setMasterVolume(parseFloat(e.target.value))}
+              style={{ width: 64, accentColor: '#2CE5D8' }}
+              title="Volume Master"
+            />
+            <StereoVUMeter
+              left={audioTelemetry.rmsLeft}
+              right={audioTelemetry.rmsRight}
+              peakLeft={audioTelemetry.peakLeft}
+              peakRight={audioTelemetry.peakRight}
+              clipLeft={audioTelemetry.clipLeft}
+              clipRight={audioTelemetry.clipRight}
+              segments={14}
+            />
+          </div>
+
+          <button
+            className={`hw-btn icon-only ${keyboardVisible ? 'active-cyan' : ''}`}
+            onClick={() => setKeyboardVisible((v) => !v)}
+            title="Clavier musical AZERTY / QWERTY (K)"
+          >
+            <IconKeyboard size={15} />
+          </button>
+          <button
+            className={`hw-btn icon-only ${inspectorOpen ? 'active-cyan' : ''}`}
+            onClick={() => setInspectorOpen((v) => !v)}
+            title="Inspecteur contextuel"
+          >
+            <IconInspector size={14} />
+          </button>
+          <button
+            className="hw-btn icon-only"
+            onClick={() => setModalMode('preferences')}
+            title="Préférences Audio & MIDI"
+          >
+            <IconSettings size={15} />
+          </button>
+        </div>
+      </header>
+
+      {/* ── B. VERTICAL NAVIGATION RAIL ────────────────────────────────── */}
+      <nav className="nav-rail" aria-label="Navigation des modules">
+        <div className="rail-list">
+          {NAV_ITEMS.slice(0, 3).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                className={`rail-item ${activeModule === item.id ? 'active' : ''}`}
+                onClick={() => {
+                  if (item.id === 'sampler' || item.id === 'scratch') void initAudio();
+                  setActiveModule(item.id);
+                }}
+                title={`${item.label} (Module de référence actif)`}
+              >
+                <span className="rail-dot" />
+                <Icon size={18} />
+                <span className="rail-label">{item.label}</span>
+              </button>
+            );
+          })}
+
+          <div className="rail-divider" />
+
+          {NAV_ITEMS.slice(3).map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                className={`rail-item spec ${activeModule === item.id ? 'active' : ''}`}
+                onClick={() => setActiveModule(item.id)}
+                title={`${item.label} (Spécification roadmap)`}
+              >
+                <Icon size={16} />
+                <span className="rail-label">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* ── C. CENTRAL WORKSPACE ───────────────────────────────────────── */}
+      <main className="workspace">
+        {activeModule === 'home' && (
+          <HomeScreen
+            samples={samples}
+            recentProjects={recentProjects}
+            audioTelemetry={audioTelemetry}
+            midiDevices={midiDevices}
+            midiStatus={midiStatus}
+            onStartIdea={(idea) => void handleStartIdea(idea)}
+            onNavigate={setActiveModule}
+            onLoadSampleToSampler={async (id) => {
+              const built = await initAudio();
+              const s = (built.length > 0 ? built : samples).find((x) => x.id === id);
+              if (s) {
+                setActiveSampleId(s.id);
+                applySlicesForSample(s);
+              }
+              setActiveModule('sampler');
+            }}
+            onLoadSampleToDeck={async (id, deck) => {
+              await initAudio();
+              updateDeck(deck, { sampleId: id });
+              setActiveModule('scratch');
+              showToast(`Sample chargé sur Platine ${deck}.`, deck === 'A' ? 'cyan' : 'amber');
+            }}
+            onAuditionSample={async (s) => {
+              await initAudio();
+              audioEngine.triggerSampleSlice({
+                buffer: s.buffer,
+                startNorm: 0,
+                endNorm: 1,
+                params: { ...DEFAULT_PARAMS, release: 0.1 },
+                velocity: 0.85,
+              });
+            }}
+            onImportFile={() => fileInputRef.current?.click()}
+            onOpenProject={(p) => {
+              setProjectName(p.name);
+              setBpm(p.bpm);
+              setMusicalKey(p.musicalKey);
+              setActiveModule(p.lastModule);
+            }}
+            onOpenOnboarding={() => setModalMode('onboarding')}
+            onInitAudio={() => void initAudio()}
+          />
+        )}
+
+        {activeModule === 'sampler' && activeSample && (
+          <SamplerScreen
+            samples={samples}
+            activeSample={activeSample}
+            slices={slices}
+            selectedSliceIndex={selectedSliceIndex}
+            playingSliceIndex={playingSliceIndex}
+            params={samplerParams}
+            pads={pads}
+            selectedPadIndex={selectedPadIndex}
+            viewMode={samplerView}
+            pattern={pattern}
+            currentStep={currentStep}
+            isPlaying={isPlaying}
+            isResampling={isResampling}
+            sensitivity={sensitivity}
+            onSelectSample={(id) => {
+              const s = samples.find((x) => x.id === id);
+              if (s) {
+                setActiveSampleId(s.id);
+                applySlicesForSample(s);
+              }
+            }}
+            onSelectSlice={(idx, trigger) => {
+              setSelectedSliceIndex(idx);
+              if (trigger) void triggerSlice(idx);
+            }}
+            onViewModeChange={setSamplerView}
+            onParamsChange={updateSamplerParams}
+            onSlicesAutoDetect={(sens) => {
+              setSensitivity(sens);
+              applySlicesForSample(activeSample, sens);
+            }}
+            onSlicesEqual={(count) => {
+              const eq = buildEqualSlices(activeSample.buffer, count);
+              setSlices(eq);
+              setPads((prev) =>
+                prev.map((p, idx) => ({
+                  ...p,
+                  sliceIndex: idx % eq.length,
+                  label: eq[idx % eq.length]?.label ?? p.label,
+                }))
+              );
+              showToast(`Découpage égal : ${count} slices.`, 'cyan');
+            }}
+            onSliceShuffle={() => {
+              setSlices((prev) => {
+                const copy = [...prev];
+                for (let i = copy.length - 1; i > 0; i--) {
+                  const j = Math.floor(Math.random() * (i + 1));
+                  const t = copy[i];
+                  copy[i] = copy[j];
+                  copy[j] = t;
+                }
+                return copy;
+              });
+              showToast('SLICE MATRIX mélangée.', 'uv');
+            }}
+            onSliceBoundaryChange={(idx, norm) => {
+              setSlices((prev) =>
+                prev.map((sl, i) => {
+                  if (i === idx) {
+                    const min = prev[i - 1]?.start + 0.02 || 0;
+                    const max = sl.end - 0.02;
+                    return { ...sl, start: Math.max(min, Math.min(max, norm)) };
+                  }
+                  if (i === idx - 1) {
+                    const min = sl.start + 0.02;
+                    const max = prev[idx]?.end - 0.02 || 1;
+                    return { ...sl, end: Math.max(min, Math.min(max, norm)) };
+                  }
+                  return sl;
+                })
+              );
+            }}
+            onTriggerPad={(idx) => handleTriggerPad(idx)}
+            onSelectPad={(idx) => {
+              setSelectedPadIndex(idx);
+              setSelectedSliceIndex(pads[idx]?.sliceIndex ?? 0);
+            }}
+            onUpdatePad={(idx, patch) =>
+              setPads((prev) => prev.map((p) => (p.index === idx ? { ...p, ...patch } : p)))
+            }
+            onTogglePatternStep={(row, step) =>
+              setPattern((prev) =>
+                prev.map((r, rIdx) => (rIdx === row ? r.map((v, sIdx) => (sIdx === step ? !v : v)) : r))
+              )
+            }
+            onClearPattern={() => setPattern(Array.from({ length: 8 }, () => new Array(16).fill(false)))}
+            onRandomPattern={() => {
+              setPattern(
+                Array.from({ length: 8 }, (_, r) =>
+                  Array.from({ length: 16 }, (_, s) => {
+                    if (r === 0) return s % 4 === 0 || Math.random() < 0.18;
+                    if (r === 1) return s === 4 || s === 12 || Math.random() < 0.1;
+                    if (r === 2) return s % 2 === 0 && Math.random() < 0.65;
+                    return Math.random() < 0.14;
+                  })
+                )
+              );
+              showToast('Nouvelle variation rythmique générée.', 'amber');
+            }}
+            onReverseBuffer={() => {
+              if (!audioEngine.ctx) return;
+              replaceActiveSampleBuffer(
+                reverseAudioBuffer(audioEngine.ctx, activeSample.buffer),
+                'Buffer inversé (DSP réel).',
+                'amber'
+              );
+            }}
+            onNormalizeBuffer={() => {
+              if (!audioEngine.ctx) return;
+              replaceActiveSampleBuffer(
+                normalizeAudioBuffer(audioEngine.ctx, activeSample.buffer),
+                'Buffer normalisé à -0.6 dBFS.',
+                'cyan'
+              );
+            }}
+            onCropBuffer={() => {
+              if (!audioEngine.ctx) return;
+              replaceActiveSampleBuffer(
+                cropAudioBuffer(audioEngine.ctx, activeSample.buffer, samplerParams.trimStart, samplerParams.trimEnd),
+                'Buffer recadré sur la sélection.',
+                'cyan'
+              );
+            }}
+            onDestroyRebuild={() => {
+              if (!audioEngine.ctx) return;
+              replaceActiveSampleBuffer(
+                destroyAndRebuildBuffer(audioEngine.ctx, activeSample.buffer, 0.62),
+                'DESTROY & REBUILD appliqué (bitcrush + micro-shuffle).',
+                'uv'
+              );
+            }}
+            onToggleResample={() => void handleToggleResample()}
+            onImportFile={() => fileInputRef.current?.click()}
+            onDropFile={(f) => void handleImportAudioFile(f)}
+          />
+        )}
+
+        {activeModule === 'scratch' && (
+          <ScratchScreen
+            samples={samples}
+            deckA={deckA}
+            deckB={deckB}
+            crossfader={crossfader}
+            crossfaderCurve={crossfaderCurve}
+            crossfaderReverse={crossfaderReverse}
+            telemetryARef={telemetryARef}
+            telemetryBRef={telemetryBRef}
+            vuLeft={audioTelemetry.rmsLeft}
+            vuRight={audioTelemetry.rmsRight}
+            peakLeft={audioTelemetry.peakLeft}
+            peakRight={audioTelemetry.peakRight}
+            clipLeft={audioTelemetry.clipLeft}
+            clipRight={audioTelemetry.clipRight}
+            onUpdateDeck={updateDeck}
+            onScratchStart={(id) => {
+              void initAudio();
+              const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
+              node?.stopGesture();
+              node?.setManualScratch(true, 0);
+            }}
+            onScratchRate={(id, rate) => {
+              const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
+              node?.setManualScratch(true, rate);
+            }}
+            onScratchEnd={(id) => {
+              const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
+              node?.setManualScratch(false);
+            }}
+            onCuePress={(id, cueIndex, clear) => {
+              void initAudio();
+              const deck = id === 'A' ? deckA : deckB;
+              const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
+              const tRef = id === 'A' ? telemetryARef : telemetryBRef;
+              const nextCues: [number | null, number | null, number | null] = [...deck.cuePoints];
+
+              if (clear) {
+                nextCues[cueIndex] = null;
+                updateDeck(id, { cuePoints: nextCues });
+              } else if (nextCues[cueIndex] === null) {
+                nextCues[cueIndex] = tRef.current.position;
+                updateDeck(id, { cuePoints: nextCues });
+                showToast(`Cue C${cueIndex + 1} mémorisé sur Deck ${id}.`, 'amber');
+              } else {
+                node?.seek(nextCues[cueIndex]!);
+              }
+            }}
+            onTriggerGesture={(id, gesture) => void handleTriggerGesture(id, gesture)}
+            onCrossfaderChange={setCrossfader}
+            onCurveChange={setCrossfaderCurve}
+            onReverseChange={setCrossfaderReverse}
+          />
+        )}
+
+        {activeModule !== 'home' && activeModule !== 'sampler' && activeModule !== 'scratch' && (
+          <RoadmapModuleScreen moduleId={activeModule} onReturn={setActiveModule} />
+        )}
+      </main>
+
+      {/* ── D. CONTEXTUAL INSPECTOR ────────────────────────────────────── */}
+      <ContextualInspector
+        open={inspectorOpen}
+        activeModule={activeModule}
+        activeSample={activeSample}
+        samplerParams={samplerParams}
+        deckA={deckA}
+        deckB={deckB}
+        onParamsChange={updateSamplerParams}
+        onUpdateDeck={updateDeck}
+        onClose={() => setInspectorOpen(false)}
+      />
+
+      {/* ── VIRTUAL KEYBOARD DRAWER ────────────────────────────────────── */}
+      <VirtualKeyboard
+        visible={keyboardVisible}
+        layout={keyboardLayout}
+        octave={keyboardOctave}
+        velocity={keyboardVelocity}
+        chordMode={chordMode}
+        arpEnabled={arpEnabled}
+        arpDivision={arpDivision}
+        activeNotes={activeNotes}
+        onLayoutChange={setKeyboardLayout}
+        onOctaveChange={setKeyboardOctave}
+        onVelocityChange={setKeyboardVelocity}
+        onChordChange={setChordMode}
+        onArpToggle={() => setArpEnabled((v) => !v)}
+        onArpDivisionChange={setArpDivision}
+        onNoteOn={handleNoteOn}
+        onNoteOff={handleNoteOff}
+        onClose={() => setKeyboardVisible(false)}
+      />
+
+      {/* ── E. BOTTOM TELEMETRY STATUS BAR ─────────────────────────────── */}
+      <footer className="statusbar">
+        <div className="status-group">
+          <span className="status-pill">
+            <span className={`led ${audioTelemetry.state === 'running' ? 'ok' : 'amber'}`} />
+            AUDIO {audioTelemetry.state === 'running' ? `${(audioTelemetry.sampleRate / 1000).toFixed(1)} kHz` : 'STANDBY'}
+          </span>
+          <span className="status-pill">
+            LATENCE {audioTelemetry.state === 'running' ? `${audioTelemetry.latencyMs} ms` : '—'}
+          </span>
+          <span className="status-pill">
+            CPU {audioTelemetry.cpuLoadPct}%
+          </span>
+          <span className="status-pill">
+            <span className={`led ${midiDevices.length > 0 ? 'cyan' : ''}`} />
+            MIDI {midiDevices.length > 0 ? midiDevices[0].name : '0 périphérique'}
+          </span>
+        </div>
+
+        <div className="status-group">
+          <span style={{ color: isPlaying ? 'var(--accent-cyan)' : 'var(--ink-muted)' }}>
+            {isPlaying ? `LECTURE · PAS ${String(currentStep + 1).padStart(2, '0')}/16` : 'ARRÊT'}
+          </span>
+          <span style={{ color: 'var(--ink-muted)' }}>
+            SAUVEGARDE {savedAt}
+          </span>
+        </div>
+      </footer>
+
+      {/* ── MODALS ─────────────────────────────────────────────────────── */}
+      <PreferencesModal
+        open={modalMode !== null}
+        mode={modalMode ?? 'preferences'}
+        audioTelemetry={audioTelemetry}
+        midiDevices={midiDevices}
+        midiStatus={midiStatus}
+        keyboardLayout={keyboardLayout}
+        reducedMotion={reducedMotion}
+        onClose={() => setModalMode(null)}
+        onInitAudio={() => void initAudio()}
+        onScanMidi={scanMidi}
+        onOpenKeyboard={() => setKeyboardVisible(true)}
+        onLayoutChange={setKeyboardLayout}
+        onReducedMotionChange={setReducedMotion}
+        onCreateProject={() => void handleStartIdea('sample')}
+      />
+
+      {/* ── DISCRETE TOAST NOTIFICATION ────────────────────────────────── */}
+      {toast && (
+        <div className={`toast ${toast.tone}`}>
+          <span className={`led ${toast.tone === 'cyan' ? 'cyan' : toast.tone === 'amber' ? 'amber' : toast.tone === 'alert' ? 'alert' : ''}`} />
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
