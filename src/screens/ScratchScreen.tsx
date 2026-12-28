@@ -1,12 +1,13 @@
 import React, { useEffect, useRef } from 'react';
-import type { SampleItem, ScratchDeckState, ScratchTelemetry } from '../types/sonic';
+import type { LoopSlot, SampleItem, ScratchDeckState, ScratchTake, ScratchTelemetry } from '../types/sonic';
 import type { ScratchGesture } from '../audio/scratchEngine';
 import { audioEngine } from '../audio/engine';
 import { VinylPlatter } from '../components/VinylPlatter';
 import { RotaryKnob } from '../components/RotaryKnob';
 import { HardwareFader } from '../components/HardwareFader';
 import { StereoVUMeter } from '../components/StereoVUMeter';
-import { IconPlay, IconStop } from '../components/Icons';
+import { LooperDock } from '../components/LooperDock';
+import { IconPlay, IconRecord, IconStop } from '../components/Icons';
 
 interface ScratchScreenProps {
   samples: SampleItem[];
@@ -23,6 +24,10 @@ interface ScratchScreenProps {
   peakRight: number;
   clipLeft: boolean;
   clipRight: boolean;
+  isRecordingTake: boolean;
+  isPlayingTake: boolean;
+  scratchTake: ScratchTake | null;
+  loopSlots: LoopSlot[];
   onUpdateDeck: (id: 'A' | 'B', patch: Partial<ScratchDeckState>) => void;
   onScratchStart: (id: 'A' | 'B') => void;
   onScratchRate: (id: 'A' | 'B', rate: number) => void;
@@ -32,6 +37,12 @@ interface ScratchScreenProps {
   onCrossfaderChange: (pos: number) => void;
   onCurveChange: (curve: number) => void;
   onReverseChange: (rev: boolean) => void;
+  onToggleRecordTake: () => void;
+  onTogglePlayTake: () => void;
+  onClearTake: () => void;
+  onLooperRecordToggle: (idx: number) => void;
+  onLooperPlayToggle: (idx: number) => void;
+  onLooperClear: (idx: number) => void;
 }
 
 /**
@@ -136,6 +147,10 @@ export const ScratchScreen: React.FC<ScratchScreenProps> = ({
   peakRight,
   clipLeft,
   clipRight,
+  isRecordingTake,
+  isPlayingTake,
+  scratchTake,
+  loopSlots,
   onUpdateDeck,
   onScratchStart,
   onScratchRate,
@@ -145,6 +160,12 @@ export const ScratchScreen: React.FC<ScratchScreenProps> = ({
   onCrossfaderChange,
   onCurveChange,
   onReverseChange,
+  onToggleRecordTake,
+  onTogglePlayTake,
+  onClearTake,
+  onLooperRecordToggle,
+  onLooperPlayToggle,
+  onLooperClear,
 }) => {
   const renderDeck = (deck: ScratchDeckState, tRef: React.MutableRefObject<ScratchTelemetry>, accent: string) => {
     const sample = samples.find((s) => s.id === deck.sampleId);
@@ -338,19 +359,51 @@ export const ScratchScreen: React.FC<ScratchScreenProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', padding: '12px 14px', gap: 10, minHeight: 0 }}>
-      {/* Top headline strip */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '0 2px' }}>
+      {/* Top headline strip + V2 Scratch Take Recorder */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 2px', flexWrap: 'wrap', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span className="micro-label" style={{ color: 'var(--accent-amber)', letterSpacing: '0.18em' }}>
             SCRATCH ENGINE · DUAL TURNTABLE
           </span>
           <span className="mono" style={{ fontSize: 9.5, color: 'var(--ink-muted)' }}>
-            AudioWorklet temps réel · Interpolation cubique d’Hermite 4 points
+            AudioWorklet temps réel · Hermite 4 pts
           </span>
         </div>
-        <span className="editorial" style={{ fontSize: 15, color: 'var(--ink-titanium)' }}>
-          Move the sound. Shape the rhythm.
-        </span>
+
+        {/* V2 Scratch Automation Take Recorder */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <button
+            className={`hw-btn ${isRecordingTake ? 'active-alert' : ''}`}
+            style={{ height: 24, padding: '0 10px', fontSize: 10 }}
+            onClick={onToggleRecordTake}
+            title="Enregistrer vos mouvements de plateau et de crossfader en automation"
+          >
+            <IconRecord size={9} /> {isRecordingTake ? 'Stop Rec Take' : 'Rec Scratch Take'}
+          </button>
+          <button
+            className={`hw-btn ${isPlayingTake ? 'active-cyan' : ''}`}
+            style={{ height: 24, padding: '0 10px', fontSize: 10 }}
+            disabled={!scratchTake || scratchTake.frames.length === 0}
+            onClick={onTogglePlayTake}
+            title="Rejouer la prise scratch en boucle sur l'AudioWorklet"
+          >
+            {isPlayingTake ? <IconStop size={9} /> : <IconPlay size={9} />} {isPlayingTake ? 'Stop Take' : 'Loop Take'}
+          </button>
+          {scratchTake && (
+            <>
+              <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-amber)' }}>
+                {(scratchTake.durationMs / 1000).toFixed(1)}s · {scratchTake.frames.length} pts
+              </span>
+              <button
+                className="hw-btn"
+                style={{ height: 24, padding: '0 7px', fontSize: 9.5 }}
+                onClick={onClearTake}
+              >
+                Clear
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Main Battle Layout: Deck A | Center Mixer | Deck B */}
@@ -544,6 +597,14 @@ export const ScratchScreen: React.FC<ScratchScreenProps> = ({
 
         {renderDeck(deckB, telemetryBRef, '#7AD7FF')}
       </div>
+
+      {/* V2 Shared 4-Slot Live Performance Looper */}
+      <LooperDock
+        slots={loopSlots}
+        onRecordToggle={onLooperRecordToggle}
+        onPlayToggle={onLooperPlayToggle}
+        onClearSlot={onLooperClear}
+      />
     </div>
   );
 };

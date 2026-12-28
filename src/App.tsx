@@ -1,7 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AudioTelemetry,
+  AutomationLane,
+  AutomationTarget,
+  BeatBank,
+  BeatStep,
+  BeatViewMode,
   KeyboardLayout,
+  LoopSlot,
   MidiDeviceInfo,
   ModuleId,
   PadConfig,
@@ -10,10 +16,13 @@ import type {
   SamplerParams,
   SamplerViewMode,
   ScratchDeckState,
+  ScratchKeyframe,
+  ScratchTake,
   ScratchTelemetry,
   SliceMarker,
   ToastMessage,
 } from './types/sonic';
+import { createInitialAutomation, createInitialBeatBanks, mutateInfiniteGroove } from './audio/presetsV2';
 import { audioEngine } from './audio/engine';
 import {
   analyzeSampleDNA,
@@ -57,6 +66,7 @@ import { PreferencesModal } from './components/PreferencesModal';
 import { HomeScreen } from './screens/HomeScreen';
 import { SamplerScreen } from './screens/SamplerScreen';
 import { ScratchScreen } from './screens/ScratchScreen';
+import { BeatLabScreen } from './screens/BeatLabScreen';
 import { RoadmapModuleScreen } from './screens/RoadmapModuleScreen';
 
 const STORAGE_KEY = 'sonic-lab-state-v1';
@@ -106,8 +116,8 @@ const NAV_ITEMS: Array<{ id: ModuleId; label: string; core: boolean; icon: React
   { id: 'home', label: 'HOME', core: true, icon: IconHome },
   { id: 'sampler', label: 'SAMPLER', core: true, icon: IconSampler },
   { id: 'scratch', label: 'SCRATCH', core: true, icon: IconScratch },
+  { id: 'beat', label: 'BEAT LAB', core: true, icon: IconBeat },
   { id: 'studio', label: 'STUDIO', core: false, icon: IconStudio },
-  { id: 'beat', label: 'BEAT LAB', core: false, icon: IconBeat },
   { id: 'synth', label: 'SYNTH', core: false, icon: IconSynth },
   { id: 'fx', label: 'FX LAB', core: false, icon: IconFX },
   { id: 'granular', label: 'GRANULAR', core: false, icon: IconGranular },
@@ -214,6 +224,32 @@ export function App() {
   const [crossfaderReverse, setCrossfaderReverse] = useState(false);
   const telemetryARef = useRef<ScratchTelemetry>({ position: 0, rate: 0, angle: 0, active: false });
   const telemetryBRef = useRef<ScratchTelemetry>({ position: 0, rate: 0, angle: 0, active: false });
+
+  // ── VERSION 2 STATE: BEAT LAB, PIANO ROLL, AUTOMATION, SCRATCH REC, LOOPER
+  const [beatBanks, setBeatBanks] = useState<BeatBank[]>(() => createInitialBeatBanks());
+  const [activeBankId, setActiveBankId] = useState<'A' | 'B' | 'C' | 'D'>('A');
+  const [patternLength, setPatternLength] = useState<16 | 32>(16);
+  const [swing, setSwing] = useState(0.12);
+  const [beatView, setBeatView] = useState<BeatViewMode>('sequencer');
+  const [selectedDrumIdx, setSelectedDrumIdx] = useState(0);
+  const [pianoVoice, setPianoVoice] = useState<'synth' | 'sampler'>('synth');
+  const [automationLanes, setAutomationLanes] = useState<AutomationLane[]>(() => createInitialAutomation());
+  const [loopSlots, setLoopSlots] = useState<LoopSlot[]>([
+    { index: 0, label: 'LOOP 1', state: 'empty', buffer: null, durationSec: 0, bars: 2, color: '#2CE5D8' },
+    { index: 1, label: 'LOOP 2', state: 'empty', buffer: null, durationSec: 0, bars: 2, color: '#F5A623' },
+    { index: 2, label: 'LOOP 3', state: 'empty', buffer: null, durationSec: 0, bars: 2, color: '#7AD7FF' },
+    { index: 3, label: 'LOOP 4', state: 'empty', buffer: null, durationSec: 0, bars: 2, color: '#8C6BFF' },
+  ]);
+  const [isRecordingTake, setIsRecordingTake] = useState(false);
+  const [isPlayingTake, setIsPlayingTake] = useState(false);
+  const [scratchTake, setScratchTake] = useState<ScratchTake | null>(null);
+  const recTakeStartRef = useRef(0);
+  const recTakeFramesRef = useRef<ScratchKeyframe[]>([]);
+  const playTakeRafRef = useRef<number | null>(null);
+  const activeLooperIdxRef = useRef<number | null>(null);
+
+  const activeBank = beatBanks.find((b) => b.id === activeBankId) ?? beatBanks[0];
+  const selectedDrumTrack = activeBank.tracks[selectedDrumIdx] ?? activeBank.tracks[0];
 
   // Shell & Accessibility
   const [inspectorOpen, setInspectorOpen] = useState(() =>
@@ -515,36 +551,118 @@ export function App() {
     return () => midiControllerRef.current?.disconnect();
   }, []);
 
-  // BPM-synced 16th-note clock for Pattern Sequencer & Metronome
+  // BPM-synced 16th-note clock with Swing, Ratchet, Probability, Piano Roll & Automation
   const patternRef = useRef(pattern);
   patternRef.current = pattern;
   const metroRef = useRef(metronomeOn);
   metroRef.current = metronomeOn;
   const triggerPadRef = useRef(handleTriggerPad);
   triggerPadRef.current = handleTriggerPad;
+  const beatBankRef = useRef(activeBank);
+  beatBankRef.current = activeBank;
+  const patternLenRef = useRef(patternLength);
+  patternLenRef.current = patternLength;
+  const swingRef = useRef(swing);
+  swingRef.current = swing;
+  const activeModRef = useRef(activeModule);
+  activeModRef.current = activeModule;
+  const pianoVoiceRef = useRef(pianoVoice);
+  pianoVoiceRef.current = pianoVoice;
+  const autoRef = useRef(automationLanes);
+  autoRef.current = automationLanes;
+  const triggerSliceRef = useRef(triggerSlice);
+  triggerSliceRef.current = triggerSlice;
 
   useEffect(() => {
     if (!isPlaying) return;
-    const stepMs = (60 / bpm / 4) * 1000;
+    const baseStepMs = (60 / bpm / 4) * 1000;
+    const baseStepSec = baseStepMs / 1000;
     let step = 0;
+    let timerId = 0;
+    let cancelled = false;
 
     const tick = () => {
-      setCurrentStep(step);
-      if (metroRef.current && step % 4 === 0) {
-        audioEngine.triggerMetronome(step === 0);
+      if (cancelled) return;
+      const len = patternLenRef.current;
+      const curStep = step % len;
+      setCurrentStep(curStep);
+
+      if (metroRef.current && curStep % 4 === 0) {
+        audioEngine.triggerMetronome(curStep === 0);
       }
-      patternRef.current.forEach((row, rIdx) => {
-        if (row[step]) {
-          triggerPadRef.current(rIdx, step % 4 === 0 ? 0.96 : 0.78);
-        }
-      });
-      step = (step + 1) % 16;
+
+      // Live DSP Automation Lanes (modulated every step)
+      const autoIdx = curStep % 16;
+      const lanes = autoRef.current;
+      const cutoffLane = lanes.find((l) => l.target === 'filterCutoff');
+      const driveLane = lanes.find((l) => l.target === 'drive');
+      const delayLane = lanes.find((l) => l.target === 'delaySend');
+      const reverbLane = lanes.find((l) => l.target === 'reverbSend');
+
+      if (driveLane?.enabled) {
+        audioEngine.setMasterDrive(driveLane.points[autoIdx] * 0.85);
+      }
+      if (delayLane?.enabled || reverbLane?.enabled) {
+        audioEngine.setGlobalFxSends(
+          delayLane?.enabled ? delayLane.points[autoIdx] * 0.72 : samplerParams.delaySend,
+          reverbLane?.enabled ? reverbLane.points[autoIdx] * 0.72 : samplerParams.reverbSend
+        );
+      }
+      const liveCutoff = cutoffLane?.enabled
+        ? 180 + Math.pow(cutoffLane.points[autoIdx], 2) * 13500
+        : 3200;
+
+      if (activeModRef.current === 'sampler') {
+        // Classic Sampler slice pattern
+        const sStep = curStep % 16;
+        patternRef.current.forEach((row, rIdx) => {
+          if (row[sStep]) {
+            triggerPadRef.current(rIdx, sStep % 4 === 0 ? 0.96 : 0.78);
+          }
+        });
+      } else {
+        // V2 BEAT LAB: 8-Voice Drum Machine (with Solo/Mute, Probability & Ratchets)
+        const bank = beatBankRef.current;
+        const anySolo = bank.tracks.some((t) => t.solo);
+        bank.tracks.forEach((tr) => {
+          if (tr.muted || (anySolo && !tr.solo)) return;
+          const st = tr.steps[curStep];
+          if (!st || !st.active) return;
+          if (st.probability < 1 && Math.random() > st.probability) return;
+          const hits = st.ratchet || 1;
+          for (let h = 0; h < hits; h++) {
+            const offset = (h / hits) * baseStepSec;
+            audioEngine.triggerDrum(tr, st.velocity * (h === 0 ? 1 : 0.72), st.accent && h === 0, offset);
+          }
+        });
+
+        // V2 Piano Roll polyphonic playback
+        const pStep = curStep % 16;
+        bank.notes
+          .filter((n) => n.startStep === pStep)
+          .forEach((n) => {
+            if (pianoVoiceRef.current === 'synth') {
+              audioEngine.triggerSynthNote(n.midi, baseStepSec * n.length * 0.92, n.velocity, liveCutoff);
+            } else {
+              void triggerSliceRef.current(selectedSliceIndex, n.midi - 60, n.velocity);
+            }
+          });
+      }
+
+      // Compute swing delay for odd 16th steps
+      const isEven = curStep % 2 === 0;
+      const swingShift = baseStepMs * swingRef.current * 0.5;
+      const nextDelay = Math.max(25, baseStepMs + (isEven ? swingShift : -swingShift));
+      step = (step + 1) % len;
+      timerId = window.setTimeout(tick, nextDelay);
     };
 
     tick();
-    const id = window.setInterval(tick, stepMs);
-    return () => window.clearInterval(id);
-  }, [isPlaying, bpm]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [isPlaying, bpm, selectedSliceIndex]);
 
   // BPM-synced Arpeggiator clock
   useEffect(() => {
@@ -755,14 +873,12 @@ export function App() {
         setCrossfader(0.35);
         showToast('Platine B lancée — saisissez le vinyle A pour scratcher !', 'amber');
       } else if (idea === 'beat') {
-        const s = pool.find((x) => x.id === 'sub-808-kit') ?? pool[0];
-        if (s) {
-          setActiveSampleId(s.id);
-          setSlices(buildEqualSlices(s.buffer, 8));
-          setBpm(120);
-          setSamplerView('slice');
-        }
-        setActiveModule('sampler');
+        setBpm(124);
+        setActiveBankId('A');
+        setBeatView('sequencer');
+        setActiveModule('beat');
+        setIsPlaying(true);
+        showToast('BEAT LAB V2 lancé — appuyez sur Infinite Groove pour varier.', 'amber');
       } else if (idea === 'texture') {
         const s = pool.find((x) => x.id === 'sub-glass-chord') ?? pool[0];
         if (s) {
@@ -781,6 +897,108 @@ export function App() {
       }
     },
     [initAudio, samples, applySlicesForSample, updateDeck, showToast]
+  );
+
+  // V2: Live Scratch Take Recorder playback loop
+  useEffect(() => {
+    if (!isPlayingTake || !scratchTake || scratchTake.frames.length === 0) {
+      if (playTakeRafRef.current) cancelAnimationFrame(playTakeRafRef.current);
+      return;
+    }
+    const start = performance.now();
+    const dur = Math.max(250, scratchTake.durationMs);
+    const frames = scratchTake.frames;
+
+    const stepLoop = () => {
+      const elapsed = (performance.now() - start) % dur;
+      let chosen = frames[0];
+      for (let i = 0; i < frames.length; i++) {
+        if (frames[i].t <= elapsed) chosen = frames[i];
+        else break;
+      }
+      if (chosen) {
+        const node = chosen.deckId === 'A' ? audioEngine.deckA : audioEngine.deckB;
+        node?.setManualScratch(true, chosen.rate);
+        audioEngine.setCrossfader(chosen.xfader);
+        setCrossfader(chosen.xfader);
+      }
+      playTakeRafRef.current = requestAnimationFrame(stepLoop);
+    };
+    playTakeRafRef.current = requestAnimationFrame(stepLoop);
+    return () => {
+      if (playTakeRafRef.current) cancelAnimationFrame(playTakeRafRef.current);
+      audioEngine.deckA?.setManualScratch(false);
+      audioEngine.deckB?.setManualScratch(false);
+    };
+  }, [isPlayingTake, scratchTake]);
+
+  // V2: 4-Slot Live Performance Looper handlers
+  const handleLooperRecordToggle = useCallback(
+    async (slotIndex: number) => {
+      await initAudio();
+      if (activeLooperIdxRef.current === slotIndex) {
+        activeLooperIdxRef.current = null;
+        const buf = await audioEngine.stopResample();
+        if (buf && buf.duration > 0.15) {
+          audioEngine.startLoopSlot(slotIndex, buf);
+          setLoopSlots((prev) =>
+            prev.map((sl) =>
+              sl.index === slotIndex
+                ? { ...sl, state: 'playing', buffer: buf, durationSec: buf.duration }
+                : sl
+            )
+          );
+          showToast(`Loop ${slotIndex + 1} en lecture (${buf.duration.toFixed(1)}s).`, 'cyan');
+        } else {
+          setLoopSlots((prev) =>
+            prev.map((sl) => (sl.index === slotIndex ? { ...sl, state: sl.buffer ? 'ready' : 'empty' } : sl))
+          );
+        }
+      } else {
+        if (activeLooperIdxRef.current !== null) {
+          await audioEngine.stopResample();
+        }
+        activeLooperIdxRef.current = slotIndex;
+        audioEngine.startResample();
+        setLoopSlots((prev) =>
+          prev.map((sl) => (sl.index === slotIndex ? { ...sl, state: 'recording' } : sl))
+        );
+        showToast(`Capture Loop ${slotIndex + 1} active — jouez pour enregistrer.`, 'alert');
+      }
+    },
+    [initAudio, showToast]
+  );
+
+  const handleLooperPlayToggle = useCallback((slotIndex: number) => {
+    setLoopSlots((prev) =>
+      prev.map((sl) => {
+        if (sl.index !== slotIndex || !sl.buffer) return sl;
+        if (sl.state === 'playing') {
+          audioEngine.stopLoopSlot(slotIndex);
+          return { ...sl, state: 'ready' };
+        }
+        audioEngine.startLoopSlot(slotIndex, sl.buffer);
+        return { ...sl, state: 'playing' };
+      })
+    );
+  }, []);
+
+  const handleLooperClear = useCallback((slotIndex: number) => {
+    audioEngine.stopLoopSlot(slotIndex);
+    setLoopSlots((prev) =>
+      prev.map((sl) =>
+        sl.index === slotIndex ? { ...sl, state: 'empty', buffer: null, durationSec: 0 } : sl
+      )
+    );
+  }, []);
+
+  // V2: Bank mutation helper
+  const updateActiveBank = useCallback(
+    (updater: (bank: BeatBank) => BeatBank) => {
+      setDirty(true);
+      setBeatBanks((prev) => prev.map((b) => (b.id === activeBankId ? updater(b) : b)));
+    },
+    [activeBankId]
   );
 
   // Trigger real AudioWorklet scratch gesture
@@ -1027,17 +1245,17 @@ export function App() {
       {/* ── B. VERTICAL NAVIGATION RAIL ────────────────────────────────── */}
       <nav className="nav-rail" aria-label="Navigation des modules">
         <div className="rail-list">
-          {NAV_ITEMS.slice(0, 3).map((item) => {
+          {NAV_ITEMS.slice(0, 4).map((item) => {
             const Icon = item.icon;
             return (
               <button
                 key={item.id}
                 className={`rail-item ${activeModule === item.id ? 'active' : ''}`}
                 onClick={() => {
-                  if (item.id === 'sampler' || item.id === 'scratch') void initAudio();
+                  if (item.id !== 'home') void initAudio();
                   setActiveModule(item.id);
                 }}
-                title={`${item.label} (Module de référence actif)`}
+                title={`${item.label} (Module LIVE)`}
               >
                 <span className="rail-dot" />
                 <Icon size={18} />
@@ -1048,7 +1266,7 @@ export function App() {
 
           <div className="rail-divider" />
 
-          {NAV_ITEMS.slice(3).map((item) => {
+          {NAV_ITEMS.slice(4).map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -1269,20 +1487,49 @@ export function App() {
             peakRight={audioTelemetry.peakRight}
             clipLeft={audioTelemetry.clipLeft}
             clipRight={audioTelemetry.clipRight}
+            isRecordingTake={isRecordingTake}
+            isPlayingTake={isPlayingTake}
+            scratchTake={scratchTake}
+            loopSlots={loopSlots}
             onUpdateDeck={updateDeck}
             onScratchStart={(id) => {
               void initAudio();
+              setIsPlayingTake(false);
               const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
               node?.stopGesture();
               node?.setManualScratch(true, 0);
+              if (isRecordingTake) {
+                recTakeFramesRef.current.push({
+                  t: performance.now() - recTakeStartRef.current,
+                  deckId: id,
+                  rate: 0,
+                  xfader: crossfader,
+                });
+              }
             }}
             onScratchRate={(id, rate) => {
               const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
               node?.setManualScratch(true, rate);
+              if (isRecordingTake) {
+                recTakeFramesRef.current.push({
+                  t: performance.now() - recTakeStartRef.current,
+                  deckId: id,
+                  rate,
+                  xfader: crossfader,
+                });
+              }
             }}
             onScratchEnd={(id) => {
               const node = id === 'A' ? audioEngine.deckA : audioEngine.deckB;
               node?.setManualScratch(false);
+              if (isRecordingTake) {
+                recTakeFramesRef.current.push({
+                  t: performance.now() - recTakeStartRef.current,
+                  deckId: id,
+                  rate: 0,
+                  xfader: crossfader,
+                });
+              }
             }}
             onCuePress={(id, cueIndex, clear) => {
               void initAudio();
@@ -1303,13 +1550,169 @@ export function App() {
               }
             }}
             onTriggerGesture={(id, gesture) => void handleTriggerGesture(id, gesture)}
-            onCrossfaderChange={setCrossfader}
+            onCrossfaderChange={(pos) => {
+              setCrossfader(pos);
+              if (isRecordingTake) {
+                recTakeFramesRef.current.push({
+                  t: performance.now() - recTakeStartRef.current,
+                  deckId: 'A',
+                  rate: telemetryARef.current.rate,
+                  xfader: pos,
+                });
+              }
+            }}
             onCurveChange={setCrossfaderCurve}
             onReverseChange={setCrossfaderReverse}
+            onToggleRecordTake={() => {
+              void initAudio();
+              if (isRecordingTake) {
+                setIsRecordingTake(false);
+                const frames = recTakeFramesRef.current;
+                const dur = performance.now() - recTakeStartRef.current;
+                if (frames.length > 1) {
+                  setScratchTake({
+                    durationMs: Math.max(400, dur),
+                    frames: [...frames],
+                    recordedAt: new Date().toLocaleTimeString('fr-FR', { minute: '2-digit', second: '2-digit' }),
+                  });
+                  showToast(`Prise scratch enregistrée (${frames.length} pts).`, 'amber');
+                }
+              } else {
+                setIsPlayingTake(false);
+                recTakeFramesRef.current = [];
+                recTakeStartRef.current = performance.now();
+                setIsRecordingTake(true);
+                showToast('Enregistrement Scratch actif — bougez un vinyle !', 'alert');
+              }
+            }}
+            onTogglePlayTake={() => setIsPlayingTake((v) => !v)}
+            onClearTake={() => {
+              setIsPlayingTake(false);
+              setScratchTake(null);
+            }}
+            onLooperRecordToggle={(i) => void handleLooperRecordToggle(i)}
+            onLooperPlayToggle={handleLooperPlayToggle}
+            onLooperClear={handleLooperClear}
           />
         )}
 
-        {activeModule !== 'home' && activeModule !== 'sampler' && activeModule !== 'scratch' && (
+        {activeModule === 'beat' && (
+          <BeatLabScreen
+            banks={beatBanks}
+            activeBankId={activeBankId}
+            patternLength={patternLength}
+            swing={swing}
+            currentStep={currentStep}
+            isPlaying={isPlaying}
+            selectedTrackIndex={selectedDrumIdx}
+            viewMode={beatView}
+            pianoVoice={pianoVoice}
+            automationLanes={automationLanes}
+            loopSlots={loopSlots}
+            onSelectBank={setActiveBankId}
+            onPatternLengthChange={setPatternLength}
+            onSwingChange={setSwing}
+            onViewModeChange={setBeatView}
+            onPianoVoiceChange={setPianoVoice}
+            onSelectTrack={setSelectedDrumIdx}
+            onTriggerTrack={(idx) => {
+              void initAudio().then(() => {
+                const tr = activeBank.tracks[idx];
+                if (tr) audioEngine.triggerDrum(tr, 0.92, false);
+              });
+            }}
+            onUpdateTrack={(idx, patch) =>
+              updateActiveBank((b) => ({
+                ...b,
+                tracks: b.tracks.map((tr, i) => (i === idx ? { ...tr, ...patch } : tr)),
+              }))
+            }
+            onToggleStep={(tIdx, sIdx) =>
+              updateActiveBank((b) => ({
+                ...b,
+                tracks: b.tracks.map((tr, i) =>
+                  i === tIdx
+                    ? {
+                        ...tr,
+                        steps: tr.steps.map((st, j) => (j === sIdx ? { ...st, active: !st.active } : st)),
+                      }
+                    : tr
+                ),
+              }))
+            }
+            onUpdateStep={(tIdx, sIdx, patch: Partial<BeatStep>) =>
+              updateActiveBank((b) => ({
+                ...b,
+                tracks: b.tracks.map((tr, i) =>
+                  i === tIdx
+                    ? {
+                        ...tr,
+                        steps: tr.steps.map((st, j) => (j === sIdx ? { ...st, ...patch } : st)),
+                      }
+                    : tr
+                ),
+              }))
+            }
+            onInfiniteGroove={() => {
+              updateActiveBank((b) => ({ ...b, tracks: mutateInfiniteGroove(b.tracks, 0.6) }));
+              showToast('INFINITE GROOVE — variation générée.', 'uv');
+            }}
+            onClearBank={() =>
+              updateActiveBank((b) => ({
+                ...b,
+                tracks: b.tracks.map((tr) => ({
+                  ...tr,
+                  steps: tr.steps.map((st) => ({ ...st, active: false, ratchet: 1, accent: false })),
+                })),
+              }))
+            }
+            onToggleNote={(midi, startStep) =>
+              updateActiveBank((b) => {
+                const exists = b.notes.find((n) => n.midi === midi && n.startStep === startStep);
+                if (exists) {
+                  return { ...b, notes: b.notes.filter((n) => n !== exists) };
+                }
+                void initAudio().then(() => {
+                  if (pianoVoice === 'synth') audioEngine.triggerSynthNote(midi, 0.28, 0.8);
+                  else void triggerSlice(selectedSliceIndex, midi - 60, 0.85);
+                });
+                return {
+                  ...b,
+                  notes: [
+                    ...b.notes,
+                    { id: `n-${Date.now()}-${Math.random()}`, midi, startStep, length: 1, velocity: 0.82 },
+                  ],
+                };
+              })
+            }
+            onAuditionNote={(midi) => {
+              void initAudio().then(() => {
+                if (pianoVoice === 'synth') audioEngine.triggerSynthNote(midi, 0.32, 0.85);
+                else void triggerSlice(selectedSliceIndex, midi - 60, 0.85);
+              });
+            }}
+            onClearNotes={() => updateActiveBank((b) => ({ ...b, notes: [] }))}
+            onUpdateAutomation={(target: AutomationTarget, patch) =>
+              setAutomationLanes((prev) =>
+                prev.map((l) => (l.target === target ? { ...l, ...patch } : l))
+              )
+            }
+            onSetAutomationPoint={(target, stepIdx, val) =>
+              setAutomationLanes((prev) =>
+                prev.map((l) =>
+                  l.target === target
+                    ? { ...l, enabled: true, points: l.points.map((p, i) => (i === stepIdx ? val : p)) }
+                    : l
+                )
+              )
+            }
+            onLooperRecordToggle={(i) => void handleLooperRecordToggle(i)}
+            onLooperPlayToggle={handleLooperPlayToggle}
+            onLooperClear={handleLooperClear}
+          />
+        )}
+
+        {activeModule !== 'home' && activeModule !== 'sampler' && activeModule !== 'scratch' && activeModule !== 'beat' && (
           <RoadmapModuleScreen moduleId={activeModule} onReturn={setActiveModule} />
         )}
       </main>
@@ -1320,9 +1723,16 @@ export function App() {
         activeModule={activeModule}
         activeSample={activeSample}
         samplerParams={samplerParams}
+        selectedDrumTrack={selectedDrumTrack}
         deckA={deckA}
         deckB={deckB}
         onParamsChange={updateSamplerParams}
+        onUpdateDrumTrack={(patch) =>
+          updateActiveBank((b) => ({
+            ...b,
+            tracks: b.tracks.map((tr, i) => (i === selectedDrumIdx ? { ...tr, ...patch } : tr)),
+          }))
+        }
         onUpdateDeck={updateDeck}
         onClose={() => setInspectorOpen(false)}
       />
@@ -1369,7 +1779,9 @@ export function App() {
 
         <div className="status-group">
           <span style={{ color: isPlaying ? 'var(--accent-cyan)' : 'var(--ink-muted)' }}>
-            {isPlaying ? `LECTURE · PAS ${String(currentStep + 1).padStart(2, '0')}/16` : 'ARRÊT'}
+            {isPlaying
+              ? `LECTURE · PAS ${String(currentStep + 1).padStart(2, '0')}/${activeModule === 'beat' ? patternLength : 16}`
+              : 'ARRÊT'}
           </span>
           <span style={{ color: 'var(--ink-muted)' }}>
             SAUVEGARDE {savedAt}

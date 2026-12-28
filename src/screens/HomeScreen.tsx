@@ -165,8 +165,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       id: 'beat',
       code: '03',
       title: 'Start with a beat',
-      sub: 'Kit Sub 808 calibré en 8 hits, prêt pour le séquenceur 16 pas.',
-      meta: 'SLICE MATRIX · 120 BPM',
+      sub: 'BEAT LAB V2 : 8 voix analog/FM, 32 pas, ratchets, Piano Roll & Infinite Groove.',
+      meta: 'BEAT LAB · 124 BPM',
       accent: '#2EE58A',
     },
     {
@@ -578,11 +578,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-ok)' }}>LIVE DSP</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>03 · SCRATCH (AudioWorklet)</span>
+                <span>03 · SCRATCH (AudioWorklet + Take Rec)</span>
                 <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-ok)' }}>LIVE DSP</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>Autres modules (V2–V5)</span>
+                <span>04 · BEAT LAB V2 (Drums · Piano · Auto)</span>
+                <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-ok)' }}>LIVE DSP</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Autres modules (V3–V5)</span>
                 <button
                   className="mono"
                   style={{ fontSize: 9.5, color: 'var(--accent-uv)', textDecoration: 'underline' }}

@@ -1,5 +1,5 @@
 import React from 'react';
-import type { ModuleId, SampleItem, SamplerParams, ScratchDeckState } from '../types/sonic';
+import type { DrumTrack, ModuleId, SampleItem, SamplerParams, ScratchDeckState } from '../types/sonic';
 import { RotaryKnob } from './RotaryKnob';
 
 interface ContextualInspectorProps {
@@ -7,9 +7,11 @@ interface ContextualInspectorProps {
   activeModule: ModuleId;
   activeSample: SampleItem | undefined;
   samplerParams: SamplerParams;
+  selectedDrumTrack: DrumTrack | undefined;
   deckA: ScratchDeckState;
   deckB: ScratchDeckState;
   onParamsChange: (patch: Partial<SamplerParams>) => void;
+  onUpdateDrumTrack: (patch: Partial<DrumTrack>) => void;
   onUpdateDeck: (id: 'A' | 'B', patch: Partial<ScratchDeckState>) => void;
   onClose: () => void;
 }
@@ -19,9 +21,11 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
   activeModule,
   activeSample,
   samplerParams,
+  selectedDrumTrack,
   deckA,
   deckB,
   onParamsChange,
+  onUpdateDrumTrack,
   onUpdateDeck,
   onClose,
 }) => {
@@ -39,7 +43,9 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
               ? activeSample?.name ?? 'Sampler'
               : activeModule === 'scratch'
                 ? 'Scratch Engine'
-                : 'Vue d’ensemble'}
+                : activeModule === 'beat'
+                  ? selectedDrumTrack?.name ?? 'Beat Lab'
+                  : 'Vue d’ensemble'}
           </div>
         </div>
         <button className="hw-btn icon-only" style={{ height: 22, width: 22 }} onClick={onClose} title="Masquer l’inspecteur">
@@ -277,7 +283,102 @@ export const ContextualInspector: React.FC<ContextualInspectorProps> = ({
         </div>
       )}
 
-      {activeModule !== 'sampler' && activeModule !== 'scratch' && (
+      {activeModule === 'beat' && selectedDrumTrack && (
+        <>
+          <div className="inspector-section">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 1, background: selectedDrumTrack.color }} />
+              <span className="micro-label" style={{ color: selectedDrumTrack.color }}>
+                SYNTHÈSE DRUM · {selectedDrumTrack.voice.toUpperCase()}
+              </span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, justifyItems: 'center' }}>
+              <RotaryKnob
+                label="PITCH"
+                value={selectedDrumTrack.pitch}
+                min={-12}
+                max={12}
+                defaultValue={0}
+                step={0.5}
+                bipolar
+                size={46}
+                accent="cyan"
+                unit=" st"
+                onChange={(pitch) => onUpdateDrumTrack({ pitch })}
+              />
+              <RotaryKnob
+                label="DECAY"
+                value={selectedDrumTrack.decay}
+                min={0.04}
+                max={1.2}
+                defaultValue={0.25}
+                step={0.01}
+                size={46}
+                accent="amber"
+                format={(v) => `${Math.round(v * 1000)}ms`}
+                onChange={(decay) => onUpdateDrumTrack({ decay })}
+              />
+              <RotaryKnob
+                label="TONE"
+                value={selectedDrumTrack.tone}
+                min={0}
+                max={1}
+                defaultValue={0.5}
+                step={0.01}
+                size={46}
+                accent="ice"
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(tone) => onUpdateDrumTrack({ tone })}
+              />
+              <RotaryKnob
+                label="DRIVE"
+                value={selectedDrumTrack.drive}
+                min={0}
+                max={1}
+                defaultValue={0.15}
+                step={0.01}
+                size={46}
+                accent="uv"
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(drive) => onUpdateDrumTrack({ drive })}
+              />
+            </div>
+          </div>
+
+          <div className="inspector-section">
+            <div className="micro-label" style={{ marginBottom: 10 }}>NIVEAU & PANORAMIQUE</div>
+            <div style={{ display: 'flex', justifyContent: 'space-around' }}>
+              <RotaryKnob
+                label="GAIN"
+                value={selectedDrumTrack.gain}
+                min={0}
+                max={1.4}
+                defaultValue={0.85}
+                step={0.02}
+                size={46}
+                accent="pure"
+                format={(v) => `${Math.round(v * 100)}%`}
+                onChange={(gain) => onUpdateDrumTrack({ gain })}
+              />
+              <RotaryKnob
+                label="PAN"
+                value={selectedDrumTrack.pan}
+                min={-1}
+                max={1}
+                defaultValue={0}
+                step={0.02}
+                bipolar
+                size={46}
+                accent="cyan"
+                format={(v) => (Math.abs(v) < 0.04 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`)}
+                onChange={(pan) => onUpdateDrumTrack({ pan })}
+              />
+            </div>
+          </div>
+        </>
+      )}
+
+      {activeModule !== 'sampler' && activeModule !== 'scratch' && activeModule !== 'beat' && (
         <div className="inspector-section" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="micro-label">SAMPLE DNA ACTIF</div>
           {activeSample ? (

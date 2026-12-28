@@ -10,7 +10,7 @@ interface SpecInfo {
   accent: string;
 }
 
-const MODULE_SPECS: Record<Exclude<ModuleId, 'home' | 'sampler' | 'scratch'>, SpecInfo> = {
+const MODULE_SPECS: Record<Exclude<ModuleId, 'home' | 'sampler' | 'scratch' | 'beat'>, SpecInfo> = {
   studio: {
     phase: 'VERSION 4 — THE INFINITE STUDIO',
     title: 'STUDIO',
@@ -19,15 +19,6 @@ const MODULE_SPECS: Record<Exclude<ModuleId, 'home' | 'sampler' | 'scratch'>, Sp
       'Timeline professionnelle audio/MIDI/instruments/patterns, groupes, sends, automations fluides et zoom vectoriel HiDPI.',
     features: ['Pistes Audio, MIDI & Bus', 'Clips non-destructifs & warp', 'Enregistrement externe multicanal', 'Export stems 32-bit float'],
     accent: '#2CE5D8',
-  },
-  beat: {
-    phase: 'VERSION 2 — THE BEAT & SCRATCH ENGINE',
-    title: 'BEAT LAB',
-    tagline: 'Rythmique polyrythmique & groove.',
-    description:
-      'Séquenceur étendu avec probabilités par pas, micro-timing, accents, ratchets et variations génératives INFINITE GROOVE.',
-    features: ['Step Sequencer étendu', 'Micro-timing & swing par piste', 'Probabilités & fills', 'Infinite Groove engine'],
-    accent: '#F5A623',
   },
   synth: {
     phase: 'VERSION 3 — THE SOUND DESIGN LAB',
@@ -86,7 +77,7 @@ const MODULE_SPECS: Record<Exclude<ModuleId, 'home' | 'sampler' | 'scratch'>, Sp
 };
 
 export const RoadmapModuleScreen: React.FC<{
-  moduleId: Exclude<ModuleId, 'home' | 'sampler' | 'scratch'>;
+  moduleId: Exclude<ModuleId, 'home' | 'sampler' | 'scratch' | 'beat'>;
   onReturn: (mod: ModuleId) => void;
 }> = ({ moduleId, onReturn }) => {
   const spec = MODULE_SPECS[moduleId];

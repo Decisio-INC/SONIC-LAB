@@ -1,6 +1,7 @@
-import type { AudioTelemetry, SampleItem, SamplerParams, ScratchTelemetry } from '../types/sonic';
+import type { AudioTelemetry, DrumTrack, SampleItem, SamplerParams, ScratchTelemetry } from '../types/sonic';
 import { createBuiltinSamples } from './sampleFactory';
 import { ScratchDeckNode } from './scratchEngine';
+import { triggerDrumVoice, triggerPianoSynthNote } from './drumEngine';
 
 interface ActiveVoice {
   source: AudioBufferSourceNode;
@@ -64,6 +65,7 @@ export class SonicAudioEngine {
   private crossfaderReverse = false;
 
   private voices: ActiveVoice[] = [];
+  private loopSources: Map<number, AudioBufferSourceNode> = new Map();
   private timeBufL = new Float32Array(256);
   private timeBufR = new Float32Array(256);
   private peakHoldL = 0;
@@ -380,6 +382,69 @@ export class SonicAudioEngine {
         // already stopped
       }
     };
+  }
+
+  /**
+   * V2: Trigger a synthesized analog/FM Drum Machine voice routed to the Master chain.
+   */
+  triggerDrum(track: DrumTrack, velocity = 0.9, accent = false, timeOffsetSec = 0): void {
+    if (!this.ctx || !this.samplerBus) return;
+    triggerDrumVoice(this.ctx, this.samplerBus, track, velocity, accent, timeOffsetSec);
+  }
+
+  /**
+   * V2: Trigger a polyphonic Analog Sub/Saw synth note from the Piano Roll.
+   */
+  triggerSynthNote(midiNote: number, durationSec: number, velocity = 0.8, filterCutoff = 3200): void {
+    if (!this.ctx || !this.samplerBus) return;
+    triggerPianoSynthNote(this.ctx, this.samplerBus, midiNote, durationSec, velocity, filterCutoff);
+  }
+
+  /**
+   * V2: Real-time Master Bus automation targets.
+   */
+  setMasterDrive(amount: number): void {
+    if (!this.driveNode) return;
+    this.driveNode.curve = makeDriveCurve(Math.max(0, Math.min(1, amount)));
+  }
+
+  setGlobalFxSends(delayWet: number, reverbWet: number): void {
+    const t = this.ctx?.currentTime;
+    if (this.delayWet && t !== undefined) {
+      this.delayWet.gain.setTargetAtTime(Math.max(0, Math.min(0.85, delayWet)), t, 0.025);
+    }
+    if (this.reverbWet && t !== undefined) {
+      this.reverbWet.gain.setTargetAtTime(Math.max(0, Math.min(0.85, reverbWet)), t, 0.025);
+    }
+  }
+
+  /**
+   * V2: Play / stop a looping captured buffer in the 4-Slot Performance Looper.
+   */
+  startLoopSlot(slotIndex: number, buffer: AudioBuffer): void {
+    this.stopLoopSlot(slotIndex);
+    if (!this.ctx || !this.masterGain) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    const g = this.ctx.createGain();
+    g.gain.value = 0.78;
+    src.connect(g).connect(this.masterGain);
+    src.start();
+    this.loopSources.set(slotIndex, src);
+  }
+
+  stopLoopSlot(slotIndex: number): void {
+    const existing = this.loopSources.get(slotIndex);
+    if (existing) {
+      try {
+        existing.stop();
+        existing.disconnect();
+      } catch {
+        // already stopped
+      }
+      this.loopSources.delete(slotIndex);
+    }
   }
 
   /**

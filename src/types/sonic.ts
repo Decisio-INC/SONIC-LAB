@@ -162,3 +162,90 @@ export interface ToastMessage {
   text: string;
   tone: 'cyan' | 'amber' | 'uv' | 'alert';
 }
+
+/* ── VERSION 2 — BEAT LAB, PIANO ROLL, SCRATCH RECORDER & AUTOMATION ──── */
+
+export type DrumVoiceType =
+  | 'kick'
+  | 'snare'
+  | 'clap'
+  | 'ch'
+  | 'oh'
+  | 'tom'
+  | 'rim'
+  | 'perc';
+
+export interface BeatStep {
+  active: boolean;
+  velocity: number;    // 0.15..1
+  probability: number; // 0.1..1
+  ratchet: 1 | 2 | 3 | 4;
+  accent: boolean;
+}
+
+export interface DrumTrack {
+  id: string;
+  name: string;
+  voice: DrumVoiceType;
+  color: string;
+  muted: boolean;
+  solo: boolean;
+  gain: number;   // 0..1.4
+  pan: number;    // -1..1
+  pitch: number;  // -12..12 semitones
+  decay: number;  // 0.04..1.4 s
+  drive: number;  // 0..1
+  tone: number;   // 0..1 (filter brightness)
+  steps: BeatStep[]; // up to 32 steps
+}
+
+export interface PianoNote {
+  id: string;
+  midi: number;     // 36..72
+  startStep: number; // 0..31 (supports fractional if needed)
+  length: number;   // steps (0.5..8)
+  velocity: number; // 0.2..1
+}
+
+export type AutomationTarget = 'filterCutoff' | 'drive' | 'delaySend' | 'reverbSend';
+
+export interface AutomationLane {
+  target: AutomationTarget;
+  label: string;
+  unit: string;
+  enabled: boolean;
+  points: number[]; // 16 normalized points 0..1
+}
+
+export interface BeatBank {
+  id: 'A' | 'B' | 'C' | 'D';
+  label: string;
+  tracks: DrumTrack[];
+  notes: PianoNote[];
+}
+
+export type BeatViewMode = 'sequencer' | 'pianoroll' | 'automation';
+
+export interface ScratchKeyframe {
+  t: number;     // ms offset from recording start
+  deckId: 'A' | 'B';
+  rate: number;
+  xfader: number;
+}
+
+export interface ScratchTake {
+  durationMs: number;
+  frames: ScratchKeyframe[];
+  recordedAt: string;
+}
+
+export interface LoopSlot {
+  index: number;
+  label: string;
+  state: 'empty' | 'recording' | 'ready' | 'playing';
+  buffer: AudioBuffer | null;
+  durationSec: number;
+  bars: number;
+  color: string;
+}
+
