@@ -590,13 +590,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-ok)' }}>LIVE DSP</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>Autres modules (V4–V5)</span>
+                <span>06 · V4 STUDIO (Mix · Live · Library)</span>
                 <button
                   className="mono"
-                  style={{ fontSize: 9.5, color: 'var(--accent-uv)', textDecoration: 'underline' }}
-                  onClick={() => onNavigate('live')}
+                  style={{ fontSize: 9.5, color: 'var(--accent-ok)', textDecoration: 'underline' }}
+                  onClick={() => onNavigate('mix')}
                 >
-                  Voir roadmap
+                  11/11 LIVE
                 </button>
               </div>
             </div>

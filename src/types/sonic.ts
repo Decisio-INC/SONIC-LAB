@@ -323,4 +323,39 @@ export interface VisualGrain {
   reversed: boolean;
 }
 
+/* ── VERSION 4 — THE INFINITE STUDIO (MIX, LIVE, STUDIO, LIBRARY) ─────── */
+
+export type MixerBusId =
+  | 'sampler'
+  | 'drums'
+  | 'synth'
+  | 'granular'
+  | 'scratch'
+  | 'looper'
+  | 'fxret';
+
+export interface MixerChannelState {
+  id: MixerBusId;
+  label: string;
+  color: string;
+  gain: number;    // 0..1.35
+  pan: number;     // -1..1
+  eqLow: number;   // -12..12 dB
+  eqMid: number;   // -12..12 dB
+  eqHigh: number;  // -12..12 dB
+  muted: boolean;
+  solo: boolean;
+}
+
+export type StudioTrackId = 'drums' | 'sampler' | 'synth' | 'granular';
+
+export interface StudioRow {
+  id: StudioTrackId;
+  label: string;
+  color: string;
+  variantLabel: string;
+  bars: boolean[]; // 8 bars
+}
+
+
 

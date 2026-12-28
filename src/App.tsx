@@ -11,6 +11,8 @@ import type {
   KeyboardLayout,
   LoopSlot,
   MidiDeviceInfo,
+  MixerBusId,
+  MixerChannelState,
   ModuleId,
   PadConfig,
   ProjectSummary,
@@ -22,6 +24,7 @@ import type {
   ScratchTake,
   ScratchTelemetry,
   SliceMarker,
+  StudioRow,
   SynthParams,
   ToastMessage,
   VisualGrain,
@@ -29,7 +32,8 @@ import type {
 import { createInitialAutomation, createInitialBeatBanks, mutateInfiniteGroove } from './audio/presetsV2';
 import { SYNTH_PRESETS } from './audio/synthEngine';
 import { createInitialFxModules } from './audio/fxRackEngine';
-import { audioEngine } from './audio/engine';
+import { audioEngine, INITIAL_MIXER_CHANNELS } from './audio/engine';
+import { downloadAudioBufferAsWav, downloadBlob } from './audio/wavExport';
 import {
   analyzeSampleDNA,
   buildEqualSlices,
@@ -76,7 +80,10 @@ import { BeatLabScreen } from './screens/BeatLabScreen';
 import { SynthLabScreen } from './screens/SynthLabScreen';
 import { FxLabScreen } from './screens/FxLabScreen';
 import { GranularScreen } from './screens/GranularScreen';
-import { RoadmapModuleScreen } from './screens/RoadmapModuleScreen';
+import { MixScreen } from './screens/MixScreen';
+import { LiveScreen } from './screens/LiveScreen';
+import { StudioScreen } from './screens/StudioScreen';
+import { LibraryScreen } from './screens/LibraryScreen';
 
 const STORAGE_KEY = 'sonic-lab-state-v1';
 
@@ -129,10 +136,10 @@ const NAV_ITEMS: Array<{ id: ModuleId; label: string; core: boolean; icon: React
   { id: 'synth', label: 'SYNTH', core: true, icon: IconSynth },
   { id: 'fx', label: 'FX LAB', core: true, icon: IconFX },
   { id: 'granular', label: 'GRANULAR', core: true, icon: IconGranular },
-  { id: 'studio', label: 'STUDIO', core: false, icon: IconStudio },
-  { id: 'live', label: 'LIVE', core: false, icon: IconLive },
-  { id: 'mix', label: 'MIX', core: false, icon: IconMix },
-  { id: 'library', label: 'LIBRARY', core: false, icon: IconLibrary },
+  { id: 'studio', label: 'STUDIO', core: true, icon: IconStudio },
+  { id: 'live', label: 'LIVE', core: true, icon: IconLive },
+  { id: 'mix', label: 'MIX', core: true, icon: IconMix },
+  { id: 'library', label: 'LIBRARY', core: true, icon: IconLibrary },
 ];
 
 const CHORD_INTERVALS: Record<ChordMode, number[]> = {
@@ -280,6 +287,18 @@ export function App() {
     reverbSend: 0.48,
   });
   const grainsRef = useRef<VisualGrain[]>([]);
+
+  // ── VERSION 4 STATE: MIXER, LIVE MACROS, STUDIO ARRANGEMENT ────────────
+  const [mixerChannels, setMixerChannels] = useState<MixerChannelState[]>(INITIAL_MIXER_CHANNELS);
+  const [liveMacros, setLiveMacros] = useState({ filter: 1, drive: 0, space: 0.2, grit: 0 });
+  const [songMode, setSongMode] = useState(false);
+  const [currentBar, setCurrentBar] = useState(0);
+  const [studioRows, setStudioRows] = useState<StudioRow[]>([
+    { id: 'drums', label: 'DRUMS · BEAT LAB', color: '#F5A623', variantLabel: 'BANK A', bars: [true, true, true, true, true, true, true, true] },
+    { id: 'sampler', label: 'SAMPLER · SLICES', color: '#2CE5D8', variantLabel: 'BREAK 124', bars: [false, false, true, true, true, true, false, true] },
+    { id: 'synth', label: 'SYNTH · BASS/PAD', color: '#7AD7FF', variantLabel: 'PIANO ROLL', bars: [true, true, true, true, false, false, true, true] },
+    { id: 'granular', label: 'GRANULAR · DRONE', color: '#8C6BFF', variantLabel: 'PARTICLES', bars: [false, false, false, false, true, true, true, false] },
+  ]);
 
   // Shell & Accessibility
   const [inspectorOpen, setInspectorOpen] = useState(() =>
@@ -457,6 +476,11 @@ export function App() {
     audioEngine.updateGranular(granularParams, sample?.buffer);
   }, [granularParams, samples]);
 
+  // V4: Sync real 7-Bus Mixer strips to Web Audio engine
+  useEffect(() => {
+    audioEngine.syncMixer(mixerChannels);
+  }, [mixerChannels]);
+
   // Helper to apply slices for a sample
   const applySlicesForSample = useCallback((sample: SampleItem, sens = sensitivity) => {
     const nextSlices = detectTransientSlices(sample.buffer, sens, 16);
@@ -630,12 +654,17 @@ export function App() {
   autoRef.current = automationLanes;
   const triggerSliceRef = useRef(triggerSlice);
   triggerSliceRef.current = triggerSlice;
+  const songModeRef = useRef(songMode);
+  songModeRef.current = songMode;
+  const studioRowsRef = useRef(studioRows);
+  studioRowsRef.current = studioRows;
 
   useEffect(() => {
     if (!isPlaying) return;
     const baseStepMs = (60 / bpm / 4) * 1000;
     const baseStepSec = baseStepMs / 1000;
     let step = 0;
+    let barCount = 0;
     let timerId = 0;
     let cancelled = false;
 
@@ -644,6 +673,16 @@ export function App() {
       const len = patternLenRef.current;
       const curStep = step % len;
       setCurrentStep(curStep);
+      if (curStep % 16 === 0) {
+        setCurrentBar(barCount % 8);
+        if (curStep > 0 || barCount > 0) {
+          barCount = (barCount + 1) % 8;
+        }
+      }
+      const activeBarIdx = barCount % 8;
+      const rowActive = (id: StudioRow['id']) =>
+        !songModeRef.current ||
+        (studioRowsRef.current.find((r) => r.id === id)?.bars[activeBarIdx] ?? false);
 
       if (metroRef.current && curStep % 4 === 0) {
         audioEngine.triggerMetronome(curStep === 0);
@@ -670,15 +709,16 @@ export function App() {
         ? 180 + Math.pow(cutoffLane.points[autoIdx], 2) * 13500
         : 3200;
 
-      if (activeModRef.current === 'sampler') {
-        // Classic Sampler slice pattern
+      if (activeModRef.current === 'sampler' || (songModeRef.current && rowActive('sampler'))) {
         const sStep = curStep % 16;
         patternRef.current.forEach((row, rIdx) => {
           if (row[sStep]) {
             triggerPadRef.current(rIdx, sStep % 4 === 0 ? 0.96 : 0.78);
           }
         });
-      } else {
+      }
+
+      if (activeModRef.current !== 'sampler' && rowActive('drums')) {
         // V2 BEAT LAB: 8-Voice Drum Machine (with Solo/Mute, Probability & Ratchets)
         const bank = beatBankRef.current;
         const anySolo = bank.tracks.some((t) => t.solo);
@@ -693,8 +733,10 @@ export function App() {
             audioEngine.triggerDrum(tr, st.velocity * (h === 0 ? 1 : 0.72), st.accent && h === 0, offset);
           }
         });
+      }
 
-        // V2 Piano Roll polyphonic playback
+      if (activeModRef.current !== 'sampler' && rowActive('synth')) {
+        const bank = beatBankRef.current;
         const pStep = curStep % 16;
         bank.notes
           .filter((n) => n.startStep === pStep)
@@ -1300,7 +1342,7 @@ export function App() {
       {/* ── B. VERTICAL NAVIGATION RAIL ────────────────────────────────── */}
       <nav className="nav-rail" aria-label="Navigation des modules">
         <div className="rail-list">
-          {NAV_ITEMS.slice(0, 7).map((item) => {
+          {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -1311,26 +1353,10 @@ export function App() {
                   setActiveModule(item.id);
                 }}
                 title={`${item.label} (Module LIVE)`}
+                style={{ height: 42 }}
               >
                 <span className="rail-dot" />
-                <Icon size={18} />
-                <span className="rail-label">{item.label}</span>
-              </button>
-            );
-          })}
-
-          <div className="rail-divider" />
-
-          {NAV_ITEMS.slice(7).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                className={`rail-item spec ${activeModule === item.id ? 'active' : ''}`}
-                onClick={() => setActiveModule(item.id)}
-                title={`${item.label} (Spécification roadmap)`}
-              >
-                <Icon size={16} />
+                <Icon size={17} />
                 <span className="rail-label">{item.label}</span>
               </button>
             );
@@ -1858,15 +1884,206 @@ export function App() {
           />
         )}
 
-        {activeModule !== 'home' &&
-          activeModule !== 'sampler' &&
-          activeModule !== 'scratch' &&
-          activeModule !== 'beat' &&
-          activeModule !== 'synth' &&
-          activeModule !== 'fx' &&
-          activeModule !== 'granular' && (
-            <RoadmapModuleScreen moduleId={activeModule} onReturn={setActiveModule} />
-          )}
+        {activeModule === 'mix' && (
+          <MixScreen
+            channels={mixerChannels}
+            masterVolume={masterVolume}
+            vuLeft={audioTelemetry.rmsLeft}
+            vuRight={audioTelemetry.rmsRight}
+            peakLeft={audioTelemetry.peakLeft}
+            peakRight={audioTelemetry.peakRight}
+            clipLeft={audioTelemetry.clipLeft}
+            clipRight={audioTelemetry.clipRight}
+            onUpdateChannel={(id: MixerBusId, patch) =>
+              setMixerChannels((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)))
+            }
+            onMasterVolumeChange={setMasterVolume}
+            onResetMixer={() => {
+              setMixerChannels(INITIAL_MIXER_CHANNELS);
+              setMasterVolume(0.85);
+              showToast('Console réinitialisée à 0 dB.', 'cyan');
+            }}
+            onExportWav={() => {
+              const targetBuf =
+                loopSlots.find((sl) => sl.buffer)?.buffer ?? activeSample?.buffer;
+              if (!targetBuf) {
+                showToast('Activez l’audio ou capturez une boucle avant export.', 'amber');
+                return;
+              }
+              downloadAudioBufferAsWav(targetBuf, `${projectName}_master`);
+              showToast('Export WAV 16-bit généré.', 'cyan');
+            }}
+          />
+        )}
+
+        {activeModule === 'live' && (
+          <LiveScreen
+            banks={beatBanks}
+            activeBankId={activeBankId}
+            isPlaying={isPlaying}
+            granularActive={granularParams.active}
+            granularFreeze={granularParams.freeze}
+            macros={liveMacros}
+            onLaunchBank={(id) => {
+              void initAudio().then(() => {
+                setActiveBankId(id);
+                setIsPlaying(true);
+                showToast(`SCENE ${id} lancée.`, 'cyan');
+              });
+            }}
+            onStopAll={() => {
+              setIsPlaying(false);
+              setGranularParams((p) => ({ ...p, active: false }));
+              loopSlots.forEach((sl) => audioEngine.stopLoopSlot(sl.index));
+              audioEngine.deckA?.setPlaying(false);
+              audioEngine.deckB?.setPlaying(false);
+              showToast('Arrêt général exécuté.', 'amber');
+            }}
+            onTriggerChord={(_label, notes) => {
+              void initAudio().then(() => {
+                notes.forEach((m) => audioEngine.triggerSynthLab(m, 0.85, synthParams, 0.85));
+              });
+            }}
+            onTriggerSlicePad={(idx) => void triggerSlice(idx)}
+            onToggleGranular={() => {
+              void initAudio().then(() =>
+                setGranularParams((p) => ({ ...p, active: !p.active }))
+              );
+            }}
+            onToggleFreeze={() => setGranularParams((p) => ({ ...p, freeze: !p.freeze }))}
+            onInfiniteGroove={() => {
+              updateActiveBank((b) => ({ ...b, tracks: mutateInfiniteGroove(b.tracks, 0.65) }));
+              showToast('LIVE MUTATION — Infinite Groove appliqué.', 'amber');
+            }}
+            onSonicAlchemy={() => {
+              void initAudio();
+              setFxModules((prev) =>
+                prev.map((m) => ({
+                  ...m,
+                  enabled: Math.random() < 0.55,
+                  mix: Number((0.25 + Math.random() * 0.55).toFixed(2)),
+                  p1: Number((0.2 + Math.random() * 0.65).toFixed(2)),
+                }))
+              );
+              showToast('SONIC ALCHEMY — FX Rack muté en live.', 'uv');
+            }}
+            onMacroChange={(key, value) => {
+              void initAudio();
+              setLiveMacros((prev) => ({ ...prev, [key]: value }));
+              if (key === 'filter') {
+                setFxModules((prev) =>
+                  prev.map((m) => (m.id === 'filter' ? { ...m, enabled: value < 0.98, p1: value, mix: 1 } : m))
+                );
+              } else if (key === 'drive') {
+                audioEngine.setMasterDrive(value * 0.85);
+                setFxModules((prev) =>
+                  prev.map((m) => (m.id === 'drive' ? { ...m, enabled: value > 0.03, p1: value, mix: Math.min(1, value) } : m))
+                );
+              } else if (key === 'space') {
+                audioEngine.setGlobalFxSends(value * 0.65, value * 0.72);
+              } else if (key === 'grit') {
+                setFxModules((prev) =>
+                  prev.map((m) => (m.id === 'bitcrush' ? { ...m, enabled: value > 0.03, p1: value, mix: Math.min(1, value) } : m))
+                );
+              }
+            }}
+          />
+        )}
+
+        {activeModule === 'studio' && (
+          <StudioScreen
+            rows={studioRows}
+            songMode={songMode}
+            currentBar={currentBar}
+            isPlaying={isPlaying}
+            bpm={bpm}
+            onToggleSongMode={() => {
+              setSongMode((v) => !v);
+              showToast(!songMode ? 'MODE SONG activé (arrangement 8 mesures).' : 'Retour MODE PATTERN.', 'amber');
+            }}
+            onTogglePlay={() => void initAudio().then(() => setIsPlaying((p) => !p))}
+            onToggleBar={(trackId, barIdx) =>
+              setStudioRows((prev) =>
+                prev.map((r) =>
+                  r.id === trackId
+                    ? { ...r, bars: r.bars.map((v, i) => (i === barIdx ? !v : v)) }
+                    : r
+                )
+              )
+            }
+            onExportProjectJson={() => {
+              const payload = {
+                schema: 'sonic-lab-project/v1',
+                name: projectName,
+                bpm,
+                musicalKey,
+                timeSig,
+                exportedAt: new Date().toISOString(),
+                beatBanks,
+                studioRows,
+                synthPresetId,
+                synthParams,
+                fxModules,
+                mixerChannels,
+                granularParams,
+              };
+              const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+              downloadBlob(blob, `${projectName.replace(/[^a-zA-Z0-9-_]+/g, '_')}.slp.json`);
+              showToast('Projet exporté en .slp.json.', 'cyan');
+            }}
+            onExportWav={() => {
+              const targetBuf = loopSlots.find((sl) => sl.buffer)?.buffer ?? activeSample?.buffer;
+              if (!targetBuf) {
+                showToast('Activez l’audio avant export.', 'amber');
+                return;
+              }
+              downloadAudioBufferAsWav(targetBuf, `${projectName}_arrangement`);
+              showToast('Export WAV 16-bit généré.', 'cyan');
+            }}
+          />
+        )}
+
+        {activeModule === 'library' && (
+          <LibraryScreen
+            samples={samples}
+            onAudition={async (s) => {
+              await initAudio();
+              audioEngine.triggerSampleSlice({
+                buffer: s.buffer,
+                startNorm: 0,
+                endNorm: 1,
+                params: { ...DEFAULT_PARAMS, release: 0.1 },
+                velocity: 0.85,
+              });
+            }}
+            onLoadSampler={async (id) => {
+              const built = await initAudio();
+              const s = (built.length > 0 ? built : samples).find((x) => x.id === id);
+              if (s) {
+                setActiveSampleId(s.id);
+                applySlicesForSample(s);
+              }
+              setActiveModule('sampler');
+            }}
+            onLoadGranular={async (id) => {
+              const built = await initAudio();
+              const s = (built.length > 0 ? built : samples).find((x) => x.id === id);
+              setGranularParams((p) => ({ ...p, sampleId: id, active: true }));
+              if (s) audioEngine.updateGranular({ ...granularParams, sampleId: id, active: true }, s.buffer);
+              setActiveModule('granular');
+            }}
+            onLoadDeck={async (id, deck) => {
+              await initAudio();
+              updateDeck(deck, { sampleId: id });
+              setActiveModule('scratch');
+            }}
+            onDownloadWav={(s) => {
+              downloadAudioBufferAsWav(s.buffer, s.name);
+              showToast(`${s.name}.wav téléchargé.`, 'cyan');
+            }}
+            onImportFile={() => fileInputRef.current?.click()}
+          />
+        )}
       </main>
 
       {/* ── D. CONTEXTUAL INSPECTOR ────────────────────────────────────── */}

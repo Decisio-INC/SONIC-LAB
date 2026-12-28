@@ -3,6 +3,8 @@ import type {
   DrumTrack,
   FxModuleState,
   GranularParams,
+  MixerBusId,
+  MixerChannelState,
   SampleItem,
   SamplerParams,
   ScratchTelemetry,
@@ -52,6 +54,37 @@ function makeImpulseResponse(ctx: AudioContext, duration = 2.1, decay = 2.8): Au
   return ir;
 }
 
+interface BusStripNodes {
+  input: GainNode;
+  eqLow: BiquadFilterNode;
+  eqMid: BiquadFilterNode;
+  eqHigh: BiquadFilterNode;
+  panner: StereoPannerNode;
+  gain: GainNode;
+  analyser: AnalyserNode;
+  buf: Float32Array<ArrayBuffer>;
+}
+
+const ALL_BUS_IDS: MixerBusId[] = [
+  'sampler',
+  'drums',
+  'synth',
+  'granular',
+  'scratch',
+  'looper',
+  'fxret',
+];
+
+export const INITIAL_MIXER_CHANNELS: MixerChannelState[] = [
+  { id: 'sampler', label: 'SAMPLER', color: '#2CE5D8', gain: 0.92, pan: 0, eqLow: 0, eqMid: 0, eqHigh: 0, muted: false, solo: false },
+  { id: 'drums', label: 'DRUMS', color: '#F5A623', gain: 0.96, pan: 0, eqLow: 0, eqMid: 0, eqHigh: 0, muted: false, solo: false },
+  { id: 'synth', label: 'SYNTH', color: '#7AD7FF', gain: 0.85, pan: 0, eqLow: 0, eqMid: 0, eqHigh: 0, muted: false, solo: false },
+  { id: 'granular', label: 'GRANULAR', color: '#8C6BFF', gain: 0.82, pan: 0, eqLow: 0, eqMid: 0, eqHigh: 0, muted: false, solo: false },
+  { id: 'scratch', label: 'SCRATCH', color: '#FF7B54', gain: 0.95, pan: 0, eqLow: 0, eqMid: 0, eqHigh: 0, muted: false, solo: false },
+  { id: 'looper', label: 'LOOPER', color: '#2EE58A', gain: 0.82, pan: 0, eqLow: 0, eqMid: 0, eqHigh: 0, muted: false, solo: false },
+  { id: 'fxret', label: 'FX RET', color: '#B49FFF', gain: 0.8, pan: 0, eqLow: 0, eqMid: 0, eqHigh: 0, muted: false, solo: false },
+];
+
 export class SonicAudioEngine {
   ctx: AudioContext | null = null;
   masterGain: GainNode | null = null;
@@ -67,6 +100,8 @@ export class SonicAudioEngine {
   private reverbWet: GainNode | null = null;
   private samplerBus: GainNode | null = null;
   private scratchBus: GainNode | null = null;
+  private buses: Partial<Record<MixerBusId, BusStripNodes>> = {};
+  private busTarget: GainNode | null = null;
   private mediaDest: MediaStreamAudioDestinationNode | null = null;
   private recordChunks: Blob[] = [];
   private recorder: MediaRecorder | null = null;
@@ -161,13 +196,59 @@ export class SonicAudioEngine {
     this.fxRack = new ModularFxRack(ctx);
     this.fxRack.syncChain(createInitialFxModules());
 
-    // Wire graph: all instruments & scratch decks route cleanly through FX Rack -> Master -> Limiter
-    this.samplerBus.connect(this.driveNode);
+    // V4: Real 7-Bus Channel Strip Bank (EQ + Pan + Gain + Analyser + Mute/Solo)
+    this.busTarget = ctx.createGain();
+    this.busTarget.gain.value = 1;
+    this.busTarget.connect(this.driveNode);
     this.driveNode.connect(this.fxRack.input);
-    this.scratchBus.connect(this.fxRack.input);
     this.fxRack.output.connect(this.masterGain);
-    this.delayWet.connect(this.masterGain);
-    this.reverbWet.connect(this.masterGain);
+
+    for (const id of ALL_BUS_IDS) {
+      const input = ctx.createGain();
+      const eqLow = ctx.createBiquadFilter();
+      eqLow.type = 'lowshelf';
+      eqLow.frequency.value = 140;
+      const eqMid = ctx.createBiquadFilter();
+      eqMid.type = 'peaking';
+      eqMid.frequency.value = 1100;
+      eqMid.Q.value = 1.0;
+      const eqHigh = ctx.createBiquadFilter();
+      eqHigh.type = 'highshelf';
+      eqHigh.frequency.value = 4500;
+      const panner = ctx.createStereoPanner();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.9;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+
+      input.connect(eqLow);
+      eqLow.connect(eqMid);
+      eqMid.connect(eqHigh);
+      eqHigh.connect(panner);
+      panner.connect(gain);
+      gain.connect(analyser);
+      if (id === 'fxret') {
+        gain.connect(this.masterGain);
+      } else {
+        gain.connect(this.busTarget);
+      }
+      this.buses[id] = {
+        input,
+        eqLow,
+        eqMid,
+        eqHigh,
+        panner,
+        gain,
+        analyser,
+        buf: new Float32Array(new ArrayBuffer(128 * 4)),
+      };
+    }
+
+    // Wire graph through genuine per-bus strips
+    this.samplerBus.connect(this.buses.sampler!.input);
+    this.scratchBus.connect(this.buses.scratch!.input);
+    this.delayWet.connect(this.buses.fxret!.input);
+    this.reverbWet.connect(this.buses.fxret!.input);
     this.masterGain.connect(this.limiter);
     this.limiter.connect(ctx.destination);
     this.limiter.connect(this.fftAnalyser);
@@ -179,10 +260,10 @@ export class SonicAudioEngine {
     // Build built-in studio samples once
     this.builtinSamples = createBuiltinSamples(ctx);
 
-    // V3: Granular Sound Particles Engine
+    // V3: Granular Sound Particles Engine routed cleanly to its own Mixer bus
     this.granular = new GranularEngine(
       ctx,
-      this.samplerBus,
+      this.buses.granular!.input,
       this.reverbNode,
       {
         sampleId: this.builtinSamples[2]?.id ?? 'sub-glass-chord',
@@ -432,19 +513,19 @@ export class SonicAudioEngine {
   }
 
   /**
-   * V2: Trigger a synthesized analog/FM Drum Machine voice routed to the Master chain.
+   * V2: Trigger a synthesized analog/FM Drum Machine voice routed to DRUMS bus.
    */
   triggerDrum(track: DrumTrack, velocity = 0.9, accent = false, timeOffsetSec = 0): void {
-    if (!this.ctx || !this.samplerBus) return;
-    triggerDrumVoice(this.ctx, this.samplerBus, track, velocity, accent, timeOffsetSec);
+    if (!this.ctx || !this.buses.drums) return;
+    triggerDrumVoice(this.ctx, this.buses.drums.input, track, velocity, accent, timeOffsetSec);
   }
 
   /**
-   * V2: Trigger a polyphonic Analog Sub/Saw synth note from the Piano Roll.
+   * V2: Trigger a polyphonic Analog Sub/Saw synth note routed to SYNTH bus.
    */
   triggerSynthNote(midiNote: number, durationSec: number, velocity = 0.8, filterCutoff = 3200): void {
-    if (!this.ctx || !this.samplerBus) return;
-    triggerPianoSynthNote(this.ctx, this.samplerBus, midiNote, durationSec, velocity, filterCutoff);
+    if (!this.ctx || !this.buses.synth) return;
+    triggerPianoSynthNote(this.ctx, this.buses.synth.input, midiNote, durationSec, velocity, filterCutoff);
   }
 
   /**
@@ -466,17 +547,17 @@ export class SonicAudioEngine {
   }
 
   /**
-   * V2: Play / stop a looping captured buffer in the 4-Slot Performance Looper.
+   * V2: Play / stop a looping captured buffer in the 4-Slot Performance Looper (routed to LOOPER bus).
    */
   startLoopSlot(slotIndex: number, buffer: AudioBuffer): void {
     this.stopLoopSlot(slotIndex);
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.buses.looper) return;
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.loop = true;
     const g = this.ctx.createGain();
-    g.gain.value = 0.78;
-    src.connect(g).connect(this.masterGain);
+    g.gain.value = 0.85;
+    src.connect(g).connect(this.buses.looper.input);
     src.start();
     this.loopSources.set(slotIndex, src);
   }
@@ -495,7 +576,7 @@ export class SonicAudioEngine {
   }
 
   /**
-   * V3: Trigger polyphonic SYNTH LAB voice (Analog / FM / Wavetable).
+   * V3: Trigger polyphonic SYNTH LAB voice routed cleanly to SYNTH Mixer bus.
    */
   triggerSynthLab(
     midiNote: number,
@@ -503,8 +584,51 @@ export class SonicAudioEngine {
     params: SynthParams,
     holdDurationSec?: number
   ): () => void {
-    if (!this.ctx || !this.samplerBus) return () => {};
-    return triggerSynthLabVoice(this.ctx, this.samplerBus, midiNote, velocity, params, holdDurationSec);
+    if (!this.ctx || !this.buses.synth) return () => {};
+    return triggerSynthLabVoice(this.ctx, this.buses.synth.input, midiNote, velocity, params, holdDurationSec);
+  }
+
+  /**
+   * V4: Sync all 7 real Mixer Channel Strips (EQ, Pan, Fader, Mute, Solo).
+   */
+  syncMixer(channels: MixerChannelState[]): void {
+    const t = this.ctx?.currentTime;
+    if (t === undefined) return;
+    const anySolo = channels.some((c) => c.solo);
+    for (const ch of channels) {
+      const strip = this.buses[ch.id];
+      if (!strip) continue;
+      const audible = !ch.muted && (!anySolo || ch.solo);
+      strip.gain.gain.setTargetAtTime(audible ? ch.gain : 0, t, 0.015);
+      strip.panner.pan.setTargetAtTime(ch.pan, t, 0.015);
+      strip.eqLow.gain.setTargetAtTime(ch.eqLow, t, 0.02);
+      strip.eqMid.gain.setTargetAtTime(ch.eqMid, t, 0.02);
+      strip.eqHigh.gain.setTargetAtTime(ch.eqHigh, t, 0.02);
+    }
+  }
+
+  /**
+   * V4: Read real-time RMS levels (0..1) for every Mixer bus strip.
+   */
+  getBusLevels(): Record<MixerBusId, number> {
+    const out: Record<MixerBusId, number> = {
+      sampler: 0,
+      drums: 0,
+      synth: 0,
+      granular: 0,
+      scratch: 0,
+      looper: 0,
+      fxret: 0,
+    };
+    for (const id of ALL_BUS_IDS) {
+      const strip = this.buses[id];
+      if (!strip) continue;
+      strip.analyser.getFloatTimeDomainData(strip.buf);
+      let sum = 0;
+      for (let i = 0; i < strip.buf.length; i++) sum += strip.buf[i] * strip.buf[i];
+      out[id] = Math.min(1, Math.sqrt(sum / strip.buf.length) * 2.4);
+    }
+    return out;
   }
 
   /**
