@@ -173,8 +173,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       id: 'texture',
       code: '04',
       title: 'Start with a texture',
-      sub: 'Sub-Glass Chord Fm9 avec filtre, réverbe à convolution et modulation.',
-      meta: 'SOUND DESIGN · Fm9',
+      sub: 'GRANULAR V3 : nuage SOUND PARTICLES sur Sub-Glass Chord Fm9 avec Freeze.',
+      meta: 'GRANULAR · Fm9',
       accent: '#8C6BFF',
     },
     {
@@ -586,11 +586,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-ok)' }}>LIVE DSP</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>Autres modules (V3–V5)</span>
+                <span>05 · V3 LAB (Synth · FX · Granular)</span>
+                <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-ok)' }}>LIVE DSP</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Autres modules (V4–V5)</span>
                 <button
                   className="mono"
                   style={{ fontSize: 9.5, color: 'var(--accent-uv)', textDecoration: 'underline' }}
-                  onClick={() => onNavigate('granular')}
+                  onClick={() => onNavigate('live')}
                 >
                   Voir roadmap
                 </button>

@@ -1,7 +1,20 @@
-import type { AudioTelemetry, DrumTrack, SampleItem, SamplerParams, ScratchTelemetry } from '../types/sonic';
+import type {
+  AudioTelemetry,
+  DrumTrack,
+  FxModuleState,
+  GranularParams,
+  SampleItem,
+  SamplerParams,
+  ScratchTelemetry,
+  SynthParams,
+  VisualGrain,
+} from '../types/sonic';
 import { createBuiltinSamples } from './sampleFactory';
 import { ScratchDeckNode } from './scratchEngine';
 import { triggerDrumVoice, triggerPianoSynthNote } from './drumEngine';
+import { triggerSynthLabVoice } from './synthEngine';
+import { createInitialFxModules, ModularFxRack } from './fxRackEngine';
+import { GranularEngine } from './granularEngine';
 
 interface ActiveVoice {
   source: AudioBufferSourceNode;
@@ -60,6 +73,9 @@ export class SonicAudioEngine {
 
   deckA: ScratchDeckNode | null = null;
   deckB: ScratchDeckNode | null = null;
+  fxRack: ModularFxRack | null = null;
+  granular: GranularEngine | null = null;
+  private onGrainCallback?: (g: VisualGrain) => void;
   private crossfaderPos = 0.5;
   private crossfaderSharpness = 0.72; // 0 = blend, 1 = sharp cut
   private crossfaderReverse = false;
@@ -141,12 +157,17 @@ export class SonicAudioEngine {
 
     this.mediaDest = ctx.createMediaStreamDestination();
 
-    // Wire graph
+    // V3: Modular reorderable Master FX Rack
+    this.fxRack = new ModularFxRack(ctx);
+    this.fxRack.syncChain(createInitialFxModules());
+
+    // Wire graph: all instruments & scratch decks route cleanly through FX Rack -> Master -> Limiter
     this.samplerBus.connect(this.driveNode);
-    this.scratchBus.connect(this.masterGain);
+    this.driveNode.connect(this.fxRack.input);
+    this.scratchBus.connect(this.fxRack.input);
+    this.fxRack.output.connect(this.masterGain);
     this.delayWet.connect(this.masterGain);
     this.reverbWet.connect(this.masterGain);
-    this.driveNode.connect(this.masterGain);
     this.masterGain.connect(this.limiter);
     this.limiter.connect(ctx.destination);
     this.limiter.connect(this.fftAnalyser);
@@ -157,6 +178,32 @@ export class SonicAudioEngine {
 
     // Build built-in studio samples once
     this.builtinSamples = createBuiltinSamples(ctx);
+
+    // V3: Granular Sound Particles Engine
+    this.granular = new GranularEngine(
+      ctx,
+      this.samplerBus,
+      this.reverbNode,
+      {
+        sampleId: this.builtinSamples[2]?.id ?? 'sub-glass-chord',
+        active: false,
+        freeze: false,
+        position: 0.35,
+        spray: 0.14,
+        grainSizeMs: 140,
+        density: 11,
+        pitchSemis: 0,
+        pitchScatter: 2,
+        panSpread: 0.72,
+        reverseProb: 0.28,
+        gain: 0.8,
+        reverbSend: 0.48,
+      },
+      (g) => this.onGrainCallback?.(g)
+    );
+    if (this.builtinSamples[2]?.buffer) {
+      this.granular.setBuffer(this.builtinSamples[2].buffer);
+    }
 
     // Initialize real bidirectional AudioWorklet Scratch decks
     this.deckA = new ScratchDeckNode(ctx, 'A', this.scratchBus, onDeckATelemetry);
@@ -445,6 +492,47 @@ export class SonicAudioEngine {
       }
       this.loopSources.delete(slotIndex);
     }
+  }
+
+  /**
+   * V3: Trigger polyphonic SYNTH LAB voice (Analog / FM / Wavetable).
+   */
+  triggerSynthLab(
+    midiNote: number,
+    velocity: number,
+    params: SynthParams,
+    holdDurationSec?: number
+  ): () => void {
+    if (!this.ctx || !this.samplerBus) return () => {};
+    return triggerSynthLabVoice(this.ctx, this.samplerBus, midiNote, velocity, params, holdDurationSec);
+  }
+
+  /**
+   * V3: Sync modular FX Rack order, bypass states & parameters.
+   */
+  syncFxRack(modules: FxModuleState[]): void {
+    this.fxRack?.syncChain(modules);
+  }
+
+  /**
+   * V3: Granular Sound Particles controls & visual particle subscription.
+   */
+  setGrainListener(cb: (g: VisualGrain) => void): void {
+    this.onGrainCallback = cb;
+  }
+
+  updateGranular(params: GranularParams, buffer?: AudioBuffer): void {
+    if (!this.granular) return;
+    if (buffer) this.granular.setBuffer(buffer);
+    this.granular.updateParams(params);
+  }
+
+  /**
+   * V3: Real-time time-domain waveform for Synth Lab Oscilloscope.
+   */
+  getWaveformData(out: Float32Array<ArrayBuffer>): void {
+    if (!this.fftAnalyser) return;
+    this.fftAnalyser.getFloatTimeDomainData(out);
   }
 
   /**

@@ -6,6 +6,8 @@ import type {
   BeatBank,
   BeatStep,
   BeatViewMode,
+  FxModuleState,
+  GranularParams,
   KeyboardLayout,
   LoopSlot,
   MidiDeviceInfo,
@@ -20,9 +22,13 @@ import type {
   ScratchTake,
   ScratchTelemetry,
   SliceMarker,
+  SynthParams,
   ToastMessage,
+  VisualGrain,
 } from './types/sonic';
 import { createInitialAutomation, createInitialBeatBanks, mutateInfiniteGroove } from './audio/presetsV2';
+import { SYNTH_PRESETS } from './audio/synthEngine';
+import { createInitialFxModules } from './audio/fxRackEngine';
 import { audioEngine } from './audio/engine';
 import {
   analyzeSampleDNA,
@@ -67,6 +73,9 @@ import { HomeScreen } from './screens/HomeScreen';
 import { SamplerScreen } from './screens/SamplerScreen';
 import { ScratchScreen } from './screens/ScratchScreen';
 import { BeatLabScreen } from './screens/BeatLabScreen';
+import { SynthLabScreen } from './screens/SynthLabScreen';
+import { FxLabScreen } from './screens/FxLabScreen';
+import { GranularScreen } from './screens/GranularScreen';
 import { RoadmapModuleScreen } from './screens/RoadmapModuleScreen';
 
 const STORAGE_KEY = 'sonic-lab-state-v1';
@@ -117,10 +126,10 @@ const NAV_ITEMS: Array<{ id: ModuleId; label: string; core: boolean; icon: React
   { id: 'sampler', label: 'SAMPLER', core: true, icon: IconSampler },
   { id: 'scratch', label: 'SCRATCH', core: true, icon: IconScratch },
   { id: 'beat', label: 'BEAT LAB', core: true, icon: IconBeat },
+  { id: 'synth', label: 'SYNTH', core: true, icon: IconSynth },
+  { id: 'fx', label: 'FX LAB', core: true, icon: IconFX },
+  { id: 'granular', label: 'GRANULAR', core: true, icon: IconGranular },
   { id: 'studio', label: 'STUDIO', core: false, icon: IconStudio },
-  { id: 'synth', label: 'SYNTH', core: false, icon: IconSynth },
-  { id: 'fx', label: 'FX LAB', core: false, icon: IconFX },
-  { id: 'granular', label: 'GRANULAR', core: false, icon: IconGranular },
   { id: 'live', label: 'LIVE', core: false, icon: IconLive },
   { id: 'mix', label: 'MIX', core: false, icon: IconMix },
   { id: 'library', label: 'LIBRARY', core: false, icon: IconLibrary },
@@ -250,6 +259,27 @@ export function App() {
 
   const activeBank = beatBanks.find((b) => b.id === activeBankId) ?? beatBanks[0];
   const selectedDrumTrack = activeBank.tracks[selectedDrumIdx] ?? activeBank.tracks[0];
+
+  // ── VERSION 3 STATE: SYNTH LAB, FX LAB, GRANULAR ───────────────────────
+  const [synthPresetId, setSynthPresetId] = useState(SYNTH_PRESETS[0].id);
+  const [synthParams, setSynthParams] = useState<SynthParams>(SYNTH_PRESETS[0].params);
+  const [fxModules, setFxModules] = useState<FxModuleState[]>(() => createInitialFxModules());
+  const [granularParams, setGranularParams] = useState<GranularParams>({
+    sampleId: 'sub-glass-chord',
+    active: false,
+    freeze: false,
+    position: 0.35,
+    spray: 0.14,
+    grainSizeMs: 140,
+    density: 11,
+    pitchSemis: 0,
+    pitchScatter: 2,
+    panSpread: 0.72,
+    reverseProb: 0.28,
+    gain: 0.8,
+    reverbSend: 0.48,
+  });
+  const grainsRef = useRef<VisualGrain[]>([]);
 
   // Shell & Accessibility
   const [inspectorOpen, setInspectorOpen] = useState(() =>
@@ -407,6 +437,26 @@ export function App() {
     audioEngine.setCrossfader(crossfader, crossfaderCurve, crossfaderReverse);
   }, [crossfader, crossfaderCurve, crossfaderReverse]);
 
+  // V3: Sync modular Master FX Rack order/params/bypass
+  useEffect(() => {
+    audioEngine.syncFxRack(fxModules);
+  }, [fxModules]);
+
+  // V3: Subscribe to spawned Granular particles & sync parameters
+  useEffect(() => {
+    audioEngine.setGrainListener((g) => {
+      grainsRef.current.push(g);
+      if (grainsRef.current.length > 90) {
+        grainsRef.current.splice(0, grainsRef.current.length - 90);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const sample = samples.find((s) => s.id === granularParams.sampleId);
+    audioEngine.updateGranular(granularParams, sample?.buffer);
+  }, [granularParams, samples]);
+
   // Helper to apply slices for a sample
   const applySlicesForSample = useCallback((sample: SampleItem, sens = sensitivity) => {
     const nextSlices = detectTransientSlices(sample.buffer, sens, 16);
@@ -481,15 +531,23 @@ export function App() {
 
       const intervals = CHORD_INTERVALS[chordMode];
       const stoppers: Array<() => void> = [];
-      const refMidi = 60; // C4 = neutral pitch
-      intervals.forEach((semi) => {
-        void triggerSlice(selectedSliceIndex, midiNote - refMidi + semi, velocity).then((stop) => {
-          if (stop) stoppers.push(stop);
+      if (activeModule === 'synth') {
+        void initAudio().then(() => {
+          intervals.forEach((semi) => {
+            stoppers.push(audioEngine.triggerSynthLab(midiNote + semi, velocity, synthParams));
+          });
         });
-      });
+      } else {
+        const refMidi = 60; // C4 = neutral pitch
+        intervals.forEach((semi) => {
+          void triggerSlice(selectedSliceIndex, midiNote - refMidi + semi, velocity).then((stop) => {
+            if (stop) stoppers.push(stop);
+          });
+        });
+      }
       heldVoicesRef.current.set(midiNote, stoppers);
     },
-    [arpEnabled, chordMode, selectedSliceIndex, triggerSlice]
+    [arpEnabled, chordMode, activeModule, synthParams, selectedSliceIndex, triggerSlice, initAudio]
   );
 
   const handleNoteOff = useCallback((midiNote: number) => {
@@ -882,13 +940,10 @@ export function App() {
       } else if (idea === 'texture') {
         const s = pool.find((x) => x.id === 'sub-glass-chord') ?? pool[0];
         if (s) {
-          setActiveSampleId(s.id);
-          applySlicesForSample(s, 0.4);
-          setMusicalKey('F min');
-          setSamplerParams((p) => ({ ...p, filterCutoff: 4200, reverbSend: 0.48, delaySend: 0.34, lfoTarget: 'filter', lfoDepth: 0.45 }));
-          setSamplerView('spectral');
+          setGranularParams((p) => ({ ...p, sampleId: s.id, active: true, freeze: true, position: 0.35 }));
         }
-        setActiveModule('sampler');
+        setActiveModule('granular');
+        showToast('GRANULAR SOUND PARTICLES actif — déplacez la tête sur le nuage !', 'uv');
       } else {
         setProjectName('Nouvelle Session');
         setPattern(Array.from({ length: 8 }, () => new Array(16).fill(false)));
@@ -1245,7 +1300,7 @@ export function App() {
       {/* ── B. VERTICAL NAVIGATION RAIL ────────────────────────────────── */}
       <nav className="nav-rail" aria-label="Navigation des modules">
         <div className="rail-list">
-          {NAV_ITEMS.slice(0, 4).map((item) => {
+          {NAV_ITEMS.slice(0, 7).map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -1266,7 +1321,7 @@ export function App() {
 
           <div className="rail-divider" />
 
-          {NAV_ITEMS.slice(4).map((item) => {
+          {NAV_ITEMS.slice(7).map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -1712,9 +1767,106 @@ export function App() {
           />
         )}
 
-        {activeModule !== 'home' && activeModule !== 'sampler' && activeModule !== 'scratch' && activeModule !== 'beat' && (
-          <RoadmapModuleScreen moduleId={activeModule} onReturn={setActiveModule} />
+        {activeModule === 'synth' && (
+          <SynthLabScreen
+            params={synthParams}
+            activePresetId={synthPresetId}
+            onParamsChange={(patch) => setSynthParams((prev) => ({ ...prev, ...patch }))}
+            onSelectPreset={(id) => {
+              const p = SYNTH_PRESETS.find((x) => x.id === id);
+              if (p) {
+                setSynthPresetId(p.id);
+                setSynthParams({ ...p.params });
+                void initAudio().then(() => {
+                  audioEngine.triggerSynthLab(53, 0.85, p.params, 0.55);
+                });
+                showToast(`Preset synth chargé : ${p.name}`, 'cyan');
+              }
+            }}
+            onAuditionChord={(notes, dur = 0.75) => {
+              void initAudio().then(() => {
+                notes.forEach((m) => audioEngine.triggerSynthLab(m, 0.8, synthParams, dur));
+              });
+            }}
+          />
         )}
+
+        {activeModule === 'fx' && (
+          <FxLabScreen
+            modules={fxModules}
+            onToggleModule={(idx) => {
+              void initAudio();
+              setFxModules((prev) =>
+                prev.map((m, i) => (i === idx ? { ...m, enabled: !m.enabled } : m))
+              );
+            }}
+            onUpdateModule={(idx, patch) => {
+              void initAudio();
+              setFxModules((prev) =>
+                prev.map((m, i) => (i === idx ? { ...m, ...patch } : m))
+              );
+            }}
+            onMoveModule={(idx, dir) => {
+              setFxModules((prev) => {
+                const target = idx + dir;
+                if (target < 0 || target >= prev.length) return prev;
+                const copy = [...prev];
+                const tmp = copy[idx];
+                copy[idx] = copy[target];
+                copy[target] = tmp;
+                return copy;
+              });
+              showToast('Chaîne FX réordonnée en temps réel.', 'uv');
+            }}
+            onResetAll={() =>
+              setFxModules((prev) => prev.map((m) => ({ ...m, enabled: false })))
+            }
+            onRandomizeChain={() => {
+              void initAudio();
+              setFxModules((prev) =>
+                prev.map((m) => ({
+                  ...m,
+                  enabled: Math.random() < 0.55,
+                  mix: Number((0.25 + Math.random() * 0.55).toFixed(2)),
+                  p1: Number((0.2 + Math.random() * 0.65).toFixed(2)),
+                  p2: Number((0.2 + Math.random() * 0.6).toFixed(2)),
+                }))
+              );
+              showToast('SONIC ALCHEMY — chaîne FX mutée.', 'uv');
+            }}
+          />
+        )}
+
+        {activeModule === 'granular' && (
+          <GranularScreen
+            samples={samples}
+            params={granularParams}
+            grainsRef={grainsRef}
+            onParamsChange={(patch) => {
+              void initAudio().then(() => {
+                setGranularParams((prev) => ({ ...prev, ...patch }));
+              });
+            }}
+            onSelectSample={(id) => {
+              void initAudio().then((built) => {
+                const pool = built.length > 0 ? built : samples;
+                const s = pool.find((x) => x.id === id);
+                setGranularParams((prev) => ({ ...prev, sampleId: id }));
+                if (s) audioEngine.updateGranular({ ...granularParams, sampleId: id }, s.buffer);
+              });
+            }}
+          />
+        )}
+
+        {activeModule !== 'home' &&
+          activeModule !== 'sampler' &&
+          activeModule !== 'scratch' &&
+          activeModule !== 'beat' &&
+          activeModule !== 'synth' &&
+          activeModule !== 'fx' &&
+          activeModule !== 'granular' && (
+            <RoadmapModuleScreen moduleId={activeModule} onReturn={setActiveModule} />
+          )}
       </main>
 
       {/* ── D. CONTEXTUAL INSPECTOR ────────────────────────────────────── */}

@@ -249,3 +249,78 @@ export interface LoopSlot {
   color: string;
 }
 
+/* ── VERSION 3 — THE SOUND DESIGN LAB (SYNTH, FX, GRANULAR) ───────────── */
+
+export type SynthEngineMode = 'analog' | 'fm' | 'wavetable';
+export type SynthWaveform = 'sawtooth' | 'square' | 'triangle' | 'sine';
+
+export interface SynthParams {
+  engine: SynthEngineMode;
+  oscWave: SynthWaveform;
+  osc2Wave: SynthWaveform;
+  detuneCents: number;   // 0..45
+  subLevel: number;      // 0..1
+  // FM specific
+  fmRatio: number;       // 0.5..8
+  fmIndex: number;       // 0..900
+  fmDecay: number;       // 0.05..2.0 s
+  // Wavetable specific
+  wtMorph: number;       // 0..1
+  // Filter
+  filterType: FilterMode;
+  filterCutoff: number;  // 80..16000 Hz
+  filterRes: number;     // 0.5..16
+  filterEnvAmt: number;  // 0..1
+  // Amp ADSR
+  attack: number;
+  decay: number;
+  sustain: number;
+  release: number;
+  // Drive & LFO
+  drive: number;         // 0..1
+  lfoRate: number;       // 0.1..16 Hz
+  lfoDepth: number;      // 0..1
+  lfoTarget: 'none' | 'cutoff' | 'pitch' | 'timbre';
+  gain: number;          // 0..1.2
+}
+
+export type FxModuleType = 'filter' | 'drive' | 'chorus' | 'phaser' | 'bitcrush' | 'delay';
+
+export interface FxModuleState {
+  id: FxModuleType;
+  label: string;
+  enabled: boolean;
+  color: string;
+  mix: number;     // 0..1
+  p1: number;      // normalized 0..1 mapped cleanly inside DSP
+  p2: number;      // normalized 0..1
+  p3: number;      // normalized 0..1
+}
+
+export interface GranularParams {
+  sampleId: string;
+  active: boolean;
+  freeze: boolean;
+  position: number;      // 0..1
+  spray: number;         // 0..0.45
+  grainSizeMs: number;   // 25..420
+  density: number;       // 2..26 grains/sec
+  pitchSemis: number;    // -24..24
+  pitchScatter: number;  // 0..12 semitones
+  panSpread: number;     // 0..1
+  reverseProb: number;   // 0..1
+  gain: number;          // 0..1.2
+  reverbSend: number;    // 0..1
+}
+
+export interface VisualGrain {
+  id: number;
+  pos: number;      // 0..1 x position
+  pan: number;      // -1..1 y offset
+  bornAt: number;   // performance.now()
+  lifeMs: number;
+  pitchOff: number;
+  reversed: boolean;
+}
+
+

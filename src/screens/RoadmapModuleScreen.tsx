@@ -10,7 +10,7 @@ interface SpecInfo {
   accent: string;
 }
 
-const MODULE_SPECS: Record<Exclude<ModuleId, 'home' | 'sampler' | 'scratch' | 'beat'>, SpecInfo> = {
+const MODULE_SPECS: Record<Exclude<ModuleId, 'home' | 'sampler' | 'scratch' | 'beat' | 'synth' | 'fx' | 'granular'>, SpecInfo> = {
   studio: {
     phase: 'VERSION 4 — THE INFINITE STUDIO',
     title: 'STUDIO',
@@ -19,33 +19,6 @@ const MODULE_SPECS: Record<Exclude<ModuleId, 'home' | 'sampler' | 'scratch' | 'b
       'Timeline professionnelle audio/MIDI/instruments/patterns, groupes, sends, automations fluides et zoom vectoriel HiDPI.',
     features: ['Pistes Audio, MIDI & Bus', 'Clips non-destructifs & warp', 'Enregistrement externe multicanal', 'Export stems 32-bit float'],
     accent: '#2CE5D8',
-  },
-  synth: {
-    phase: 'VERSION 3 — THE SOUND DESIGN LAB',
-    title: 'SYNTH LAB',
-    tagline: 'Synthèse hybride hardware-grade.',
-    description:
-      'Trois moteurs unifiés (Analogique virtuel ZDF, FM 4 opérateurs, Wavetable) avec matrice de modulation directe.',
-    features: ['Oscillateurs anti-aliasés PolyBLEP', 'Filtres Zero-Delay Feedback', 'Enveloppes ADSR + LFO multiples', 'Morphing wavetable'],
-    accent: '#7AD7FF',
-  },
-  fx: {
-    phase: 'VERSION 3 — THE SOUND DESIGN LAB',
-    title: 'FX LAB',
-    tagline: 'Chaînage modulaire de traitements.',
-    description:
-      'Environnement node-based permettant de câbler, réordonner, dupliquer, bypasser et automatiser les processeurs DSP.',
-    features: ['Routage série / parallèle', 'Drive analogique, Chorus, Phaser', 'Spectral Freeze & Bitcrush', 'Presets modulaires'],
-    accent: '#8C6BFF',
-  },
-  granular: {
-    phase: 'VERSION 3 — THE SOUND DESIGN LAB',
-    title: 'GRANULAR — SOUND PARTICLES',
-    tagline: 'Sculpture directe des grains sonores.',
-    description:
-      'Nuage granulaire interactif en temps réel : taille, densité, dispersion, panoramique et pitch par particule.',
-    features: ['Nuage GPU 2D temps réel', 'Jusqu’à 128 grains simultanés', 'Dispersion stéréo & pitch drift', 'Freeze de texture live'],
-    accent: '#8C6BFF',
   },
   live: {
     phase: 'VERSION 4 — THE INFINITE STUDIO',
@@ -77,7 +50,7 @@ const MODULE_SPECS: Record<Exclude<ModuleId, 'home' | 'sampler' | 'scratch' | 'b
 };
 
 export const RoadmapModuleScreen: React.FC<{
-  moduleId: Exclude<ModuleId, 'home' | 'sampler' | 'scratch' | 'beat'>;
+  moduleId: Exclude<ModuleId, 'home' | 'sampler' | 'scratch' | 'beat' | 'synth' | 'fx' | 'granular'>;
   onReturn: (mod: ModuleId) => void;
 }> = ({ moduleId, onReturn }) => {
   const spec = MODULE_SPECS[moduleId];
